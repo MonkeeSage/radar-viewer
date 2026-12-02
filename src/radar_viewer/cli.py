@@ -15,8 +15,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, api, render, sixel
-from .cache import DEFAULT_LIMIT_MB, Cache, default_dir
+from radar_data import api
+from radar_data.cache import DEFAULT_LIMIT_MB, Cache, default_dir
+
+from . import __version__, render, sixel
 from .term import CSI, ESC, Terminal
 
 PROG = "radar-sixel"
@@ -811,7 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="DIR",
         help="where to keep fetched layers and rendered frames (default: "
-        "$XDG_CACHE_HOME/radar-sixel, or ~/.cache/radar-sixel)",
+        "$XDG_CACHE_HOME/radar-viewer, or ~/.cache/radar-viewer)",
     )
     parser.add_argument(
         "--cache-size",
@@ -920,6 +922,7 @@ def cycle_stations(shows: list[Slideshow]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    api.USER_AGENT = f"{PROG}/{__version__}"
     api.cache = Cache(args.cache_dir or default_dir(), args.cache_size * 1024 * 1024)
 
     try:

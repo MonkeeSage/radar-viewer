@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from radar_sixel import api, cache
-from radar_sixel.cache import Cache
+from radar_data import api, cache
+from radar_data.cache import Cache
 
 
 def test_round_trip(tmp_path):
@@ -102,11 +102,11 @@ def test_leftover_temp_files_are_removed(tmp_path):
 
 def test_default_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    assert cache.default_dir() == tmp_path / "radar-sixel"
+    assert cache.default_dir() == tmp_path / "radar-viewer"
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     for value in ("", "relative/path"):
         monkeypatch.setenv("XDG_CACHE_HOME", value)
-        assert cache.default_dir() == tmp_path / "home" / ".cache" / "radar-sixel"
+        assert cache.default_dir() == tmp_path / "home" / ".cache" / "radar-viewer"
 
 
 class FakeResponse:

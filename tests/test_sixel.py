@@ -3,7 +3,7 @@ import re
 import numpy as np
 from PIL import Image
 
-from radar_sixel import sixel
+from radar_viewer import sixel
 
 
 def decode(data: bytes) -> tuple[np.ndarray, dict[int, tuple[int, int, int]]]:

@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from radar_sixel import api, cli, term
+from radar_data import api
+from radar_viewer import cli, term
 
 TIMES = [f"2026-11-15T00:0{i}:00.000Z" for i in range(3)]
 ENDS = datetime(2026, 11, 15, 1, 0, tzinfo=timezone.utc)

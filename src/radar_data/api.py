@@ -14,12 +14,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import __version__
 from .cache import Cache
 
 BASE_URL = "https://opengeo.ncep.noaa.gov/geoserver"
 INDEX_URL = f"{BASE_URL}/www/index.html"
-USER_AGENT = f"radar-sixel/{__version__}"
+# Programs using this module set it to their own name and version.
+USER_AGENT = "radar-data"
 TIMEOUT = 30
 # How long the station list and legends are reused before asking again; the
 # server sends no caching headers for them.
@@ -132,7 +132,8 @@ _SHORT_FUSE = (
 _VTEC_END_RE = re.compile(r"-(\d{6}T\d{4})Z/")
 
 
-# Responses worth keeping; the CLI points this at the user's cache directory.
+# Responses worth keeping; the programs point this at the user's cache
+# directory.
 cache = Cache(None)
 
 _conns: dict[str, http.client.HTTPSConnection] = {}

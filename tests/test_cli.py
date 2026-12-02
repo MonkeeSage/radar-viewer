@@ -1,6 +1,7 @@
 import pytest
 
-from radar_sixel import api, cli
+from radar_data import api
+from radar_viewer import cli
 
 TIMES = tuple(f"2026-11-15T0{i}:00:00.000Z" for i in range(5))
 LAYERS = {

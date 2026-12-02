@@ -1,7 +1,7 @@
 import pytest
 
-from radar_sixel import api
-from radar_sixel.cache import Cache
+from radar_data import api
+from radar_data.cache import Cache
 
 
 @pytest.fixture(autouse=True)

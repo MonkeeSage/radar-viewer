@@ -16,7 +16,7 @@ from pathlib import Path
 DEFAULT_LIMIT_MB = 250
 # Bump when the entry format changes; old entries are then ignored and
 # evicted like any others.
-FORMAT = "radar-sixel-cache-1"
+FORMAT = "radar-viewer-cache-1"
 # Temporary files older than this are left over from a crash.
 STALE_TEMP = 3600
 # Only files named like entries are ever counted or deleted, so pointing the
@@ -27,12 +27,16 @@ _TEMP_RE = re.compile(r"\.[0-9a-f]{64}\.\d+\.\d+\.tmp")
 
 
 def default_dir() -> Path:
-    """$XDG_CACHE_HOME/radar-sixel, or ~/.cache/radar-sixel."""
+    """$XDG_CACHE_HOME/radar-viewer, or ~/.cache/radar-viewer.
+
+    Shared by every radar-viewer program, so each reuses what the others
+    fetched.
+    """
     base = os.environ.get("XDG_CACHE_HOME", "")
     # The XDG spec says relative paths are to be ignored.
     if not os.path.isabs(base):
         base = os.path.join(os.path.expanduser("~"), ".cache")
-    return Path(base) / "radar-sixel"
+    return Path(base) / "radar-viewer"
 
 
 @dataclass(frozen=True)

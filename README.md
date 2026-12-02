@@ -1,12 +1,17 @@
-# radar-sixel
+# radar-viewer
 
 Show the latest NOAA NEXRAD/TDWR radar captures for a station, or MRMS
-regional mosaics, as a sixel slideshow in your terminal.
+regional mosaics, as a slideshow. `radar-sixel` plays it as sixel images in
+your terminal.
 
 Imagery comes from the NWS/NCEP
 [opengeo GeoServer](https://opengeo.ncep.noaa.gov/geoserver/www/index.html)
 (WMS for images, WFS for the station list). Each frame shows the radar product
 with state/country boundaries and a color legend.
+
+The network and cache layer is the `radar_data` package (`radar_data.api`,
+`radar_data.cache`), which knows nothing about how frames are shown; the
+programs live in `radar_viewer`.
 
 ## Install
 
@@ -85,8 +90,8 @@ Options:
   if the terminal reports a smaller window)
 - `--theme dark|light` – map background
 - `--no-legend` – omit the color legend
-- `--cache-dir DIR` – where to cache (default `$XDG_CACHE_HOME/radar-sixel`,
-  or `~/.cache/radar-sixel`); see below
+- `--cache-dir DIR` – where to cache (default `$XDG_CACHE_HOME/radar-viewer`,
+  or `~/.cache/radar-viewer`); see below
 - `--cache-size MB` – cache size limit (default 250); 0 turns the cache off
 - `--force` – skip the terminal sixel support check
 
