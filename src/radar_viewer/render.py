@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import math
 from collections.abc import Sequence
@@ -30,6 +31,12 @@ LABEL_SIZE = 13
 STATION_COLOR = (0x1E, 0x90, 0xFF)
 TOWER_HEIGHT = 16
 STATION_OPACITY = 0.6
+# --state-labels and --city-labels: default font sizes in pixels and
+# opacities; their default color is the theme's pin fill.
+STATE_LABEL_SIZE = 80
+STATE_LABEL_OPACITY = 0.25
+CITY_LABEL_SIZE = 13
+CITY_LABEL_OPACITY = 0.7
 
 
 def bgcolor(theme: str) -> str:
@@ -63,15 +70,22 @@ def load_legend(data: bytes) -> Image.Image:
     return Image.open(io.BytesIO(data)).convert("RGBA")
 
 
+def project(
+    bbox: tuple[float, float, float, float], size: tuple[float, float], lat: float, lon: float
+) -> tuple[float, float]:
+    """Pixel position of a point relative to the map, which may be outside it."""
+    x0, y0, x1, y1 = mercator_bbox(bbox)
+    px, py = mercator_bbox((lon, lat, lon, lat))[:2]
+    return (px - x0) / (x1 - x0) * size[0], (y1 - py) / (y1 - y0) * size[1]
+
+
 def marker_position(
-    bbox: tuple[float, float, float, float], size: tuple[int, int], lat: float, lon: float
+    bbox: tuple[float, float, float, float], size: tuple[float, float], lat: float, lon: float
 ) -> tuple[float, float] | None:
     """Pixel position of a point on the map, or None if it is outside."""
     if not (bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]):
         return None
-    x0, y0, x1, y1 = mercator_bbox(bbox)
-    px, py = mercator_bbox((lon, lat, lon, lat))[:2]
-    return (px - x0) / (x1 - x0) * size[0], (y1 - py) / (y1 - y0) * size[1]
+    return project(bbox, size, lat, lon)
 
 
 def _draw_pin(
@@ -243,6 +257,89 @@ def station_layer(
     _fade(towers, opacity)
     _draw_labels(towers, stations, ay, fill, edge)
     return towers
+
+
+@functools.lru_cache(maxsize=16)
+def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    return ImageFont.load_default(size)
+
+
+def measure_state_label(text: str, size: int) -> tuple[float, float]:
+    """Width and height of a state label as state_label_layer draws it."""
+    left, top, right, bottom = _font(size).getbbox(text)
+    return right - left, bottom - top
+
+
+def measure_city_label(text: str, size: int) -> tuple[float, float]:
+    """Width and height of a city name as city_label_layer draws it."""
+    left, top, right, bottom = _font(size).getbbox(text, stroke_width=2)
+    return right - left, bottom - top
+
+
+def city_dot_radius(font_size: int) -> float:
+    """Radius of a city's dot, which grows with its name's font size."""
+    return max(2.0, font_size * 0.22)
+
+
+def _draw_centered(
+    draw: ImageDraw.ImageDraw, cx: float, cy: float, text: str, size: int, **kwargs
+) -> None:
+    """Draw text with the middle of what is drawn at (cx, cy)."""
+    font = _font(size)
+    left, top, right, bottom = font.getbbox(text, stroke_width=kwargs.get("stroke_width", 0))
+    draw.text((cx - (left + right) / 2, cy - (top + bottom) / 2), text, font=font, **kwargs)
+
+
+def state_label_layer(
+    size: tuple[int, int],
+    states: list[tuple[float, float, str, int]],
+    theme: str,
+    color: tuple[int, int, int] | None = None,
+    opacity: float = STATE_LABEL_OPACITY,
+) -> Image.Image:
+    """Transparent map-sized layer with each (x, y, text, font size) state
+    label centered on (x, y), in color (or the theme's default) at opacity."""
+    fill = color or PIN_COLORS[theme][0]
+    layer = Image.new("RGBA", size)
+    draw = ImageDraw.Draw(layer)
+    for x, y, text, text_size in states:
+        _draw_centered(draw, x, y, text, text_size, fill=fill + (255,))
+    _fade(layer, opacity)
+    return layer
+
+
+def city_label_layer(
+    size: tuple[int, int],
+    cities: list[tuple[float, float, float, float, str]],
+    theme: str,
+    color: tuple[int, int, int] | None = None,
+    opacity: float = CITY_LABEL_OPACITY,
+    font_size: int = CITY_LABEL_SIZE,
+) -> Image.Image:
+    """Transparent map-sized layer with a dot at each city's (x, y) and its
+    name centered on (cx, cy), in color (or the theme's default), outlined,
+    all at opacity."""
+    if color:
+        fill, edge = color, contrast(color)
+    else:
+        fill, edge = PIN_COLORS[theme]
+    # Dots are drawn supersampled, then scaled down for smooth edges.
+    dots = Image.new("RGBA", (size[0] * PIN_SCALE, size[1] * PIN_SCALE))
+    draw = ImageDraw.Draw(dots)
+    r = city_dot_radius(font_size) * PIN_SCALE
+    outline = PIN_SCALE
+    for x, y, *_ in cities:
+        x, y = x * PIN_SCALE, y * PIN_SCALE
+        draw.ellipse([x - r - outline, y - r - outline, x + r + outline, y + r + outline], fill=edge)
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=fill)
+    layer = dots.resize(size, Image.Resampling.LANCZOS)
+    draw = ImageDraw.Draw(layer)
+    for _, _, cx, cy, name in cities:
+        _draw_centered(
+            draw, cx, cy, name, font_size, fill=fill + (255,), stroke_width=2, stroke_fill=edge
+        )
+    _fade(layer, opacity)
+    return layer
 
 
 def compose(

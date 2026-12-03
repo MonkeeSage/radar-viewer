@@ -119,6 +119,24 @@ def test_station_options():
     assert (args.station_opacity, args.station_size, args.station_color) == (80, 24, (0, 0, 255))
 
 
+def test_label_options():
+    args = cli.build_parser().parse_args(["-s", "kabx"])
+    assert not args.state_labels and not args.city_labels
+    assert (args.state_label_opacity, args.state_label_size, args.state_label_color) == (
+        25,
+        80,
+        None,
+    )
+    assert (args.city_label_opacity, args.city_label_size, args.city_label_color) == (70, 13, None)
+    args = cli.build_parser().parse_args(
+        ["-s", "kabx", "--state-labels", "--city-labels", "--state-label-size", "40",
+         "--state-label-color", "#f00", "--city-label-opacity", "100", "--city-label-size", "16"]
+    )
+    assert args.state_labels and args.city_labels
+    assert (args.state_label_size, args.state_label_color) == (40, (255, 0, 0))
+    assert (args.city_label_opacity, args.city_label_size) == (100, 16)
+
+
 def test_parse_color():
     assert options.parse_color("#FF8800") == (255, 136, 0)
     assert options.parse_color("ff8800") == (255, 136, 0)

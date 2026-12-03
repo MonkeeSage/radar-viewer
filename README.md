@@ -63,6 +63,7 @@ radar-sixel -r conus -p cref_qcd -o hazards      # regional mosaic
 radar-sixel -s KFWS --marker 32.7555,-97.3308,"Fort Worth" --marker 32.78,-96.8
 radar-sixel -s KFWS --marker 32.7555,-97.3308,Home --marker-color "#f80" --marker-opacity 60 --marker-size 32
 radar-sixel -s KFWS --show-stations --station-labels
+radar-sixel -s KFFC --state-labels --city-labels   # or press a / c
 radar-sixel -r conus -p cref_qcd -n 5 --products # what would be shown
 ```
 
@@ -90,6 +91,8 @@ the last frame until you quit (or loops with `--loop` or the `l` key).
 | l           | turn looping on / off                       |
 | t           | show / hide the `--marker` pins and labels  |
 | n           | show / hide the `--show-stations` towers and labels |
+| a           | show / hide the state labels (`--state-labels`) |
+| c           | show / hide the city labels (`--city-labels`) |
 | s           | switch to the next `-s` station (with several) |
 | q, esc      | quit                                        |
 
@@ -123,6 +126,26 @@ Options:
 - `--station-opacity PERCENT`, `--station-size PX`, `--station-color HEX` –
   as for markers: tower opacity (default 60; labels are always opaque),
   height (default 16) and color (default `#1E90FF`)
+- `--state-labels` – writes each state's name, faintly and large, centered
+  on the point farthest inside the state, under everything else. Where the
+  name doesn't fit inside the state at that size, its abbreviation is used,
+  shrunk to fit if need be (down to 12 pixels; smaller states are left out).
+  A label is clipped at the edge of the map, never moved, and left out if
+  none of it is on the map. DC, Puerto Rico, Guam, the U.S. Virgin Islands,
+  American Samoa and the Northern Mariana Islands are labeled too
+- `--state-label-opacity PERCENT`, `--state-label-size PX`,
+  `--state-label-color HEX` – opacity (default 25), font size (default 80)
+  and color (default white on the dark theme, black on light)
+- `--city-labels` – marks major cities with a dot and their name, above the
+  state labels and under the towers and markers: each state's capital, its
+  five most populous places and every place of 250,000 or more. Maps of
+  large areas show only the most important (on the CONUS mosaic, each
+  state's largest city and those of a million or more), and a city whose
+  name would overlap a more important one's is left out
+- `--city-label-opacity PERCENT`, `--city-label-size PX`,
+  `--city-label-color HEX` – opacity of the dots and names (default 70), font
+  size (default 13; the dot grows with it) and color (default as for state
+  labels)
 - `-n, --count` – number of captures (default 10)
 - `-d, --delay` – seconds between frames (default 1.5)
 - `--loop` – loop instead of stopping on the last frame
@@ -183,8 +206,9 @@ window, without the sixel conversion. It takes the same options apart from
 - Frames are fetched to fit in half the screen's width and height (in
   device pixels, so a HiDPI screen gets sharper frames), or at `--size`
   pixels on their longest side, and scaled to fit the window. The legend
-  and `--marker` pins and station towers are drawn at screen size, so they
-  stay readable however the frame is scaled.
+  and `--marker` pins, station towers and state and city labels are drawn at
+  screen size, so they stay readable however the frame is scaled. Zooming in
+  shows more cities, and state names where only abbreviations fit before.
 - Click a station's tower (or its label) to open that station, adding it to
   the station box if it isn't there yet, and switch to it. This works zoomed
   in, too, and keeps the zoom, with the view centered on the new station (as
@@ -205,8 +229,8 @@ window, without the sixel conversion. It takes the same options apart from
   the toolbar switches between open stations (or press `s`), Ctrl+W closes
   one, and F5 fetches its capture list again.
 - The toolbar has the product, playback, a frame slider, the number of
-  captures, the delay and the loop, hazards, warnings, markers and stations
-  toggles;
+  captures, the delay and the loop, hazards, warnings, markers, stations,
+  states and cities toggles;
   View has every overlay, the theme and the legend.
 - The alerts in view are listed beside the map; `m`, the button below them
   or double-clicking one opens the full messages.
@@ -222,15 +246,16 @@ window, without the sixel conversion. It takes the same options apart from
   frame (with Lanczos) rather than fetching a sharper one, so use a larger
   `--size` for crisper close-ups.
 - The keys are those of `radar-sixel`: space, left/right, `m`, `i`, `h`,
-  `w`, `l`, `t`, `n` and `s`. Zoomed in, the arrow keys pan instead; Ctrl+left
-  and Ctrl+right, Previous, Next and the slider still step through frames.
+  `w`, `l`, `t`, `n`, `a`, `c` and `s`. Zoomed in, the arrow keys pan
+  instead; Ctrl+left and Ctrl+right, Previous, Next and the slider still step
+  through frames.
 
 The open stations, products, overlays, captures, delay, looping, theme,
-legend, marker and station visibility, and the window layout are remembered
-between runs (in `~/.config/radar-viewer/radar-gui.conf`); options given on
+legend, marker, station, state and city label visibility, and the window
+layout are remembered between runs (in `~/.config/radar-viewer/radar-gui.conf`); options given on
 the command line override them. Markers and their style, the station style
-and labels, `--size` and the cache options apply only to the run they're
-given for.
+and labels, the state and city label styles, `--size` and the cache options
+apply only to the run they're given for.
 
 ### Applications menu
 
@@ -274,3 +299,17 @@ again.
 
 When the cache grows past `--cache-size`, the oldest files are deleted first.
 Each file is one entry, so it is safe to delete the directory at any time.
+
+## State and city data
+
+The state label points and major cities are looked up in
+`src/radar_viewer/places.py`, generated from public-domain U.S. government
+data by `tools/gen_places.py`: Census cartographic boundaries (the label
+point is the point farthest inside each state's largest part), Census
+population estimates and Gazetteer, and USGS GNIS (for each city's downtown
+location). To regenerate it, with GDAL's `ogr2ogr` on the `PATH`:
+
+```sh
+uv pip install shapely pillow     # or: pip install shapely pillow
+python tools/gen_places.py --src /some/dir   # downloads about 60 MB there
+```

@@ -55,12 +55,16 @@ def make_show(monkeypatch):
     )
     monkeypatch.setattr(cli.render, "marker_layer", lambda *a: b"+pins")
     monkeypatch.setattr(cli.render, "station_layer", lambda *a: b"+towers")
+    monkeypatch.setattr(cli.render, "state_label_layer", lambda *a: b"+states")
+    monkeypatch.setattr(cli.render, "city_label_layer", lambda *a: b"+cities")
     monkeypatch.setattr(cli.sixel, "encode", lambda image: image)
     monkeypatch.setattr(api, "overlay_times", lambda: {})
     monkeypatch.setattr(api, "fetch_alerts", lambda overlays, bbox, ts, snapshots: ALERTS)
     monkeypatch.setattr(api, "fetch_alert_text", lambda alert: TEXTS[alert.url])
 
-    def make(keys, delay, loop=False, overlays=(), markers=None, station_count=1, stations=None):
+    def make(
+        keys, delay, loop=False, overlays=(), markers=None, station_count=1, stations=None, **labels
+    ):
         layer = api.Layer("kabx", "sr_bref", "", "", (0, 0, 1, 1), tuple(TIMES))
         show = cli.Slideshow(
             None,
@@ -75,6 +79,7 @@ def make_show(monkeypatch):
             markers=markers,
             station_count=station_count,
             stations=stations,
+            **labels,
         )
         show.term = FakeTerm(keys, show)
         shown = []
@@ -259,7 +264,7 @@ def test_t_ignored_without_markers(make_show):
     show, shown = make_show([None, "space", "markers"], delay=100)
     show.run()
     assert shown == [0]
-    assert list(show._frames) == [((), False, False)]
+    assert list(show._frames) == [((), False, False, False, False)]
     assert "t:" not in show._status_text(0, 0, False)
 
 
@@ -275,11 +280,45 @@ def test_n_toggles_stations_independently_of_markers(make_show):
     assert "t: show markers  n: hide stations" in show._status_text(0, 0, False)
 
 
+def test_a_and_c_toggle_state_and_city_labels_under_the_rest(make_show):
+    keys = [None, "space", "states", None, "cities", None, "states", None]
+    show, _ = make_show(
+        keys,
+        delay=100,
+        markers=[(5, 5, "Home")],
+        stations=[(2, 2, "")],
+        states=[(5, 5, "TX", 80)],
+        cities=[(3, 3, 3, 1, "Austin")],
+        show_states=True,
+    )
+    show.run()
+    images = [s for s in show.term.screens if isinstance(s, bytes) and b"2026" in s]
+    layers = [s.split(b".000Z")[1].split(b"\r\n")[0] for s in images]
+    assert layers == [
+        b"+states+towers+pins",
+        b"+towers+pins",
+        b"+cities+towers+pins",
+        b"+states+cities+towers+pins",
+    ]
+    show.term.size = lambda: (40, 200, 0, 0)
+    assert "a: hide states  c: hide cities" in show._status_text(0, 0, False)
+
+
+def test_a_and_c_ignored_without_labels_in_view(make_show):
+    show, shown = make_show([None, "space", "states", "cities"], delay=100, show_states=True)
+    show.run()
+    assert shown == [0]
+    assert list(show._frames) == [((), False, False, False, False)]
+    show.term.size = lambda: (40, 200, 0, 0)
+    help_text = show._status_text(0, 0, False)
+    assert "states" not in help_text and "cities" not in help_text
+
+
 def test_n_ignored_without_stations(make_show):
     show, shown = make_show([None, "space", "stations"], delay=100, markers=[(5, 5, "")])
     show.run()
     assert shown == [0]
-    assert show.show_stations and list(show._frames) == [((), True, False)]
+    assert show.show_stations and list(show._frames) == [((), True, False, False, False)]
     assert "n:" not in show._status_text(0, 0, False)
 
 
@@ -305,19 +344,29 @@ def test_s_ignored_with_one_station(make_show):
 
 def test_cycle_stations_wraps_and_carries_toggles():
     class Show:
+        DECORATIONS = cli.Slideshow.DECORATIONS
+
         def __init__(self, name, results):
             self.name, self.results = name, results
-            self.loop = self.show_markers = False
-            self.show_stations = True
+            self.loop = self.show_markers = self.show_cities = False
+            self.show_stations = self.show_states = True
             self.overlays = ("counties",)
             self._position = (1, 1, False)
 
         def run(self):
             order.append(
-                (self.name, self.loop, self.show_markers, self.show_stations, self.overlays)
+                (
+                    self.name,
+                    self.loop,
+                    self.show_markers,
+                    self.show_stations,
+                    self.show_states,
+                    self.show_cities,
+                    self.overlays,
+                )
             )
-            self.loop = self.show_markers = True
-            self.show_stations = False
+            self.loop = self.show_markers = self.show_cities = True
+            self.show_stations = self.show_states = False
             self.overlays = ("counties", "warnings")
             return self.results.pop(0)
 
@@ -325,18 +374,18 @@ def test_cycle_stations_wraps_and_carries_toggles():
             assert current == 1
             self.overlays += (name,)
 
-        def set_decorations(self, markers, stations, current):
+        def set_decoration(self, name, on, current):
             assert current == 1
-            self.show_markers, self.show_stations = markers, stations
+            setattr(self, f"show_{name}", on)
 
     order = []
     a, b = Show("a", ["station", "quit"]), Show("b", ["station"])
     cli.cycle_stations([a, b])
     shown = ("counties", "warnings")
     assert order == [
-        ("a", False, False, True, ("counties",)),
-        ("b", True, True, False, shown),
-        ("a", True, True, False, shown),
+        ("a", False, False, True, True, False, ("counties",)),
+        ("b", True, True, False, False, True, shown),
+        ("a", True, True, False, False, True, shown),
     ]
 
 

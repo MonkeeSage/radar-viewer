@@ -75,7 +75,7 @@ from PySide6.QtWidgets import (
 from radar_data import api
 from radar_data.cache import Cache, default_dir
 
-from .. import __version__, fuzzy, info, render
+from .. import __version__, fuzzy, info, labels, render
 from ..frames import FrameLoader, group_alerts
 from ..options import (
     NATIVE,
@@ -110,6 +110,8 @@ DEFAULTS: dict[str, Any] = {
     "legend": True,
     "show_markers": True,
     "show_stations": False,
+    "show_states": False,
+    "show_cities": False,
 }
 # Alert colors by significance: warnings, watches, advisories.
 SIG_COLORS = {"W": "#e04848", "A": "#d8a800", "Y": "#20a8b8"}
@@ -272,6 +274,16 @@ class MapView(QWidget):
         self.station_color: tuple[int, int, int] | None = None
         self.station_opacity = render.STATION_OPACITY
         self.station_size = render.TOWER_HEIGHT
+        self.show_states = False
+        self.state_label_color: tuple[int, int, int] | None = None
+        self.state_label_opacity = render.STATE_LABEL_OPACITY
+        self.state_label_size = render.STATE_LABEL_SIZE
+        self.show_cities = False
+        self.city_label_color: tuple[int, int, int] | None = None
+        self.city_label_opacity = render.CITY_LABEL_OPACITY
+        self.city_label_size = render.CITY_LABEL_SIZE
+        # Label text outlines at the origin by (text, pixel size, bold).
+        self._text_paths: dict[tuple[str, int, bool], QPainterPath] = {}
         # Where each tower and label was last drawn, in widget pixels, with
         # its station ID, topmost last: what a click lands on.
         self.station_hits: list[tuple[QRectF, str]] = []
@@ -549,6 +561,10 @@ class MapView(QWidget):
             p.setClipRect(rect)
             hits = []
             self.station_tips = {}
+            if self.show_states and self.bbox is not None:
+                self._draw_states(p, rect, virtual)
+            if self.show_cities and self.bbox is not None:
+                self._draw_cities(p, rect, virtual)
             if self.show_stations and self.stations and self.bbox is not None:
                 hits = self._draw_stations(p, rect, virtual)
             if self.show_markers and self.markers and self.bbox is not None:
@@ -629,6 +645,93 @@ class MapView(QWidget):
             p.fillPath(path, fill)
             boxes.append(path.boundingRect().adjusted(-1.5, -1.5, 1.5, 1.5))
         return boxes
+
+    def _text_path(self, text: str, size: int, bold: bool) -> QPainterPath:
+        """text's outline in the widget's font at size pixels, at the origin."""
+        key = (text, size, bold)
+        if key not in self._text_paths:
+            font = QFont(self.font())
+            font.setPixelSize(max(size, 1))
+            font.setBold(bold)
+            path = QPainterPath()
+            path.addText(0, 0, font, text)
+            self._text_paths[key] = path
+        return self._text_paths[key]
+
+    def _label_view(self, rect: QRectF, virtual: QSizeF) -> tuple[labels.Box, QPointF]:
+        """The part of the zoomed map in view, in its pixels, and where its
+        origin is drawn in the widget."""
+        o = self._origin(rect, virtual)
+        return (o.x(), o.y(), o.x() + rect.width(), o.y() + rect.height()), rect.topLeft() - o
+
+    def _centered(self, text: str, size: int, bold: bool, center: QPointF) -> QPainterPath:
+        path = self._text_path(text, size, bold)
+        return path.translated(center - path.boundingRect().center())
+
+    def _draw_states(self, p: QPainter, rect: QRectF, virtual: QSizeF) -> None:
+        assert self.bbox is not None
+        view, origin = self._label_view(rect, virtual)
+
+        def measure(text: str, size: int) -> tuple[float, float]:
+            box = self._text_path(text, size, False).boundingRect()
+            return box.width(), box.height()
+
+        placed = labels.place_states(
+            self.bbox, (virtual.width(), virtual.height()), self.state_label_size, measure, view
+        )
+        color = QColor(*(self.state_label_color or render.PIN_COLORS[self.theme][0]))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setOpacity(self.state_label_opacity)
+        for x, y, text, size in placed:
+            p.fillPath(self._centered(text, size, False, origin + QPointF(x, y)), color)
+        p.setOpacity(1.0)
+
+    def _draw_cities(self, p: QPainter, rect: QRectF, virtual: QSizeF) -> None:
+        assert self.bbox is not None
+        view, origin = self._label_view(rect, virtual)
+        size = self.city_label_size
+
+        def measure(text: str, size: int) -> tuple[float, float]:
+            box = self._text_path(text, size, True).boundingRect()
+            # Plus the outline, 1.5 pixels on each side.
+            return box.width() + 3, box.height() + 3
+
+        placed = labels.place_cities(
+            self.bbox, (virtual.width(), virtual.height()), size, measure, view
+        )
+        if not placed:
+            return
+        if self.city_label_color:
+            fill, edge = self.city_label_color, render.contrast(self.city_label_color)
+        else:
+            fill, edge = render.PIN_COLORS[self.theme]
+        fill_color, edge_color = QColor(*fill), QColor(*edge)
+        # Drawn opaque on a layer of their own, then faded as a whole like
+        # radar-sixel's, so outlines don't show through what is drawn on them.
+        ratio = self.devicePixelRatioF()
+        layer = QImage(
+            max(math.ceil(rect.width() * ratio), 1),
+            max(math.ceil(rect.height() * ratio), 1),
+            QImage.Format.Format_ARGB32_Premultiplied,
+        )
+        layer.setDevicePixelRatio(ratio)
+        layer.fill(Qt.GlobalColor.transparent)
+        q = QPainter(layer)
+        q.setRenderHint(QPainter.RenderHint.Antialiasing)
+        q.translate(-rect.topLeft())
+        r = render.city_dot_radius(size)
+        q.setPen(QPen(edge_color, 1))
+        q.setBrush(fill_color)
+        for x, y, *_ in placed:
+            q.drawEllipse(origin + QPointF(x, y), r, r)
+        for _, _, cx, cy, name in placed:
+            path = self._centered(name, size, True, origin + QPointF(cx, cy))
+            q.strokePath(path, QPen(edge_color, 3))
+            q.fillPath(path, fill_color)
+        q.end()
+        p.setOpacity(self.city_label_opacity)
+        p.drawImage(rect.topLeft(), layer)
+        p.setOpacity(1.0)
 
     def _tower(self, fill: tuple[int, int, int], edge: tuple[int, int, int]) -> tuple[QImage, QPointF]:
         """The tower image at the screen's resolution, and its base in logical pixels."""
@@ -921,6 +1024,8 @@ class MainWindow(QMainWindow):
             "legend": None if args.no_legend is None else not args.no_legend,
             "overlays": args.overlay,
             "show_stations": args.show_stations,
+            "show_states": args.state_labels,
+            "show_cities": args.city_labels,
         }
         state.update({k: v for k, v in given.items() if v is not None})
         self.count = int(state["count"])
@@ -958,6 +1063,14 @@ class MainWindow(QMainWindow):
         self.map.station_color = args.station_color
         self.map.station_opacity = args.station_opacity / 100
         self.map.station_size = args.station_size
+        self.map.show_states = bool(state["show_states"])
+        self.map.state_label_color = args.state_label_color
+        self.map.state_label_opacity = args.state_label_opacity / 100
+        self.map.state_label_size = args.state_label_size
+        self.map.show_cities = bool(state["show_cities"])
+        self.map.city_label_color = args.city_label_color
+        self.map.city_label_opacity = args.city_label_opacity / 100
+        self.map.city_label_size = args.city_label_size
         self.map.station_clicked.connect(self.open_clicked_station)
         self._station_list_loading = False
         if self.map.show_stations:
@@ -1092,9 +1205,17 @@ class MainWindow(QMainWindow):
             "Statio&ns", self.set_stations, "N", True, self.map.show_stations
         )
         self.stations_action.setToolTip("Show the other radar stations; click one to open it (N)")
+        self.states_action = self._action(
+            "St&ate labels", self.set_states, "A", True, self.map.show_states
+        )
+        self.cities_action = self._action(
+            "&City labels", self.set_cities, "C", True, self.map.show_cities
+        )
         view.addAction(self.legend_action)
         view.addAction(self.markers_action)
         view.addAction(self.stations_action)
+        view.addAction(self.states_action)
+        view.addAction(self.cities_action)
         view.addSeparator()
         self.zoom_in_action = self._action("Zoom &in", lambda: self.map.zoom_by(1), "=")
         self.zoom_in_action.setShortcuts([QKeySequence("="), QKeySequence("+")])
@@ -1159,10 +1280,14 @@ class MainWindow(QMainWindow):
             self.overlay_actions["warnings"],
             self.markers_action,
             self.stations_action,
+            self.states_action,
+            self.cities_action,
         ):
             bar.addAction(action)
         self.overlay_actions["hazards"].setIconText("Hazards")
         self.overlay_actions["warnings"].setIconText("Warnings")
+        self.states_action.setIconText("States")
+        self.cities_action.setIconText("Cities")
 
     # -- stations ------------------------------------------------------------
 
@@ -1431,6 +1556,14 @@ class MainWindow(QMainWindow):
         self.map.hide_tip()
         if on:
             self._load_station_list()
+        self.map.update()
+
+    def set_states(self, on: bool) -> None:
+        self.map.show_states = on
+        self.map.update()
+
+    def set_cities(self, on: bool) -> None:
+        self.map.show_cities = on
         self.map.update()
 
     def _load_station_list(self) -> None:
@@ -1725,6 +1858,8 @@ class MainWindow(QMainWindow):
             "legend": self.map.legend_visible,
             "show_markers": self.map.show_markers,
             "show_stations": self.map.show_stations,
+            "show_states": self.map.show_states,
+            "show_cities": self.map.show_cities,
         }
 
     def save(self) -> None:
@@ -1748,7 +1883,7 @@ def build_parser() -> argparse.ArgumentParser:
         "regions in a window.",
         epilog=overlays_epilog()
         + ". The stations open, products, overlays, captures, delay, looping, "
-        "theme, legend, marker and station toggles and window layout are "
+        "theme, legend, marker, station, state and city label toggles and window layout are "
         "remembered between runs; options given here override them.",
     )
     parser.add_argument(

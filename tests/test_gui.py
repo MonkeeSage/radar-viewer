@@ -620,3 +620,24 @@ def test_render_icon():
     assert image.getpixel((0, 0))[3] == 0
     assert image.getpixel((32, 3))[3] == 0
     assert image.getpixel((32, 10))[3] > 0
+
+
+def test_state_and_city_labels_toggle_and_are_remembered(qapp, make_window):
+    window = make_window("-s", "kfws", "-n", "1", "--state-labels", "--city-label-size", "16")
+    view = window.map
+    assert view.show_states and window.states_action.isChecked()
+    assert not view.show_cities and not window.cities_action.isChecked()
+    assert view.city_label_size == 16
+    wait(qapp, lambda: loaded(window) and view.image is not None)
+    blank = view.grab().toImage()
+    window.cities_action.trigger()
+    assert view.show_cities
+    # Something more is drawn: the dots and names of the cities in view.
+    assert view.grab().toImage() != blank
+    window.states_action.trigger()
+    window.close()
+    state = json.loads(window.settings.value("state"))
+    assert state["show_states"] is False and state["show_cities"] is True
+    # Remembered next time, unless given.
+    again = make_window("-s", "kfws", "-n", "1")
+    assert not again.map.show_states and again.map.show_cities

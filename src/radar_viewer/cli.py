@@ -11,11 +11,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from radar_data import api
 from radar_data.cache import Cache, default_dir
 
-from . import __version__, info, render, sixel
+from . import __version__, info, labels, render, sixel
 from .frames import FrameLoader, group_alerts
 from .options import (
     Marker,
@@ -127,7 +128,9 @@ class Slideshow(FrameLoader):
         station_color: tuple[int, int, int] | None = None,
         station_opacity: float = render.STATION_OPACITY,
         station_size: int = render.TOWER_HEIGHT,
+        **labels: Any,
     ) -> None:
+        """labels are FrameLoader's state and city label arguments."""
         super().__init__(
             layer,
             times,
@@ -143,6 +146,7 @@ class Slideshow(FrameLoader):
             station_color=station_color,
             station_opacity=station_opacity,
             station_size=station_size,
+            **labels,
         )
         self.term = term
         self.delay = delay
@@ -229,6 +233,10 @@ class Slideshow(FrameLoader):
             help_text += f"t: {'hide' if self.show_markers else 'show'} markers  "
         if self.stations:
             help_text += f"n: {'hide' if self.show_stations else 'show'} stations  "
+        if self.states:
+            help_text += f"a: {'hide' if self.show_states else 'show'} states  "
+        if self.cities:
+            help_text += f"c: {'hide' if self.show_cities else 'show'} cities  "
         if self.station_count > 1:
             help_text += f"s: next station ({self.station_index + 1}/{self.station_count})  "
         lines.append((help_text + "q/esc: quit")[:cols])
@@ -520,10 +528,8 @@ class Slideshow(FrameLoader):
                 self.loop = not self.loop
             elif key in ("hazards", "warnings"):
                 self._toggle_overlay(key, current)
-            elif key == "markers" and self.markers:
-                self.set_decorations(not self.show_markers, self.show_stations, current)
-            elif key == "stations" and self.stations:
-                self.set_decorations(self.show_markers, not self.show_stations, current)
+            elif key in self.DECORATIONS and getattr(self, key):
+                self.toggle_decoration(key, current)
             elif key == "space":
                 if playing:
                     playing = False
@@ -551,7 +557,8 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=overlays_epilog()
         + ". keys: space play/pause, left/right step, m read alert messages "
         "(with hazards/warnings), i station info, h/w show/hide hazards/warnings, l loop on/off, "
-        "t show/hide markers, n show/hide stations (with --show-stations), s next station "
+        "t show/hide markers, n show/hide stations (with --show-stations), a show/hide state "
+        "labels, c show/hide city labels, s next station "
         "(with several -s), q or esc quit",
     )
     source = parser.add_mutually_exclusive_group()
@@ -709,11 +716,12 @@ def cycle_stations(shows: list[Slideshow]) -> None:
     i = 0
     while shows[i].run() == "station":
         nxt = shows[(i + 1) % len(shows)]
-        # The l, t, n, h and w toggles carry over to the next station.
+        # The l, t, n, a, c, h and w toggles carry over to the next station.
         nxt.loop = shows[i].loop
-        decorations = (shows[i].show_markers, shows[i].show_stations)
-        if decorations != (nxt.show_markers, nxt.show_stations):
-            nxt.set_decorations(*decorations, nxt._position[0])
+        for name in nxt.DECORATIONS:
+            on = getattr(shows[i], f"show_{name}")
+            if on != getattr(nxt, f"show_{name}"):
+                nxt.set_decoration(name, on, nxt._position[0])
         for name in ("hazards", "warnings"):
             if (name in shows[i].overlays) != (name in nxt.overlays):
                 nxt._toggle_overlay(name, nxt._position[0])
@@ -818,6 +826,19 @@ def main(argv: list[str] | None = None) -> int:
                         station_color=args.station_color,
                         station_opacity=args.station_opacity / 100,
                         station_size=args.station_size,
+                        states=labels.place_states(
+                            layer.bbox, size, args.state_label_size, render.measure_state_label
+                        ),
+                        state_color=args.state_label_color,
+                        state_opacity=args.state_label_opacity / 100,
+                        show_states=args.state_labels,
+                        cities=labels.place_cities(
+                            layer.bbox, size, args.city_label_size, render.measure_city_label
+                        ),
+                        city_color=args.city_label_color,
+                        city_opacity=args.city_label_opacity / 100,
+                        city_size=args.city_label_size,
+                        show_cities=args.city_labels,
                     )
                 )
             term.enter_alt_screen()

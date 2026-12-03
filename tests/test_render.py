@@ -1,5 +1,6 @@
 import io
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -98,3 +99,31 @@ def test_station_layer():
     assert blue((0, 0, 160, 90 - render.TOWER_HEIGHT - 2)) > 20
     faint = render.station_layer((160, 100), [(80, 90, "")], opacity=0.5)
     assert faint.getchannel("A").getextrema()[1] == pytest.approx(128, abs=2)
+
+
+def test_state_label_layer_is_centered_faint_and_themed():
+    layer = render.state_label_layer((200, 100), [(100, 50, "TX", 40), (-500, 50, "NM", 40)], "dark")
+    box = layer.getchannel("A").getbbox()
+    assert box is not None
+    # Centered on its point; the one far off the layer draws nothing.
+    assert (box[0] + box[2]) / 2 == pytest.approx(100, abs=2)
+    assert (box[1] + box[3]) / 2 == pytest.approx(50, abs=2)
+    assert layer.getchannel("A").getextrema()[1] == round(255 * render.STATE_LABEL_OPACITY)
+    light = np.asarray(
+        render.state_label_layer((200, 100), [(100, 50, "TX", 40)], "light", opacity=1.0)
+    )
+    solid = light[light[..., 3] == 255]
+    # Black on the light theme (white on dark).
+    assert len(solid) and not solid[:, :3].any()
+
+
+def test_city_label_layer_draws_a_dot_under_the_name():
+    layer = render.city_label_layer(
+        (200, 100), [(100, 60, 100, 45, "Austin")], "dark", color=(255, 0, 0), opacity=1.0
+    )
+    r, g, b, _ = layer.getpixel((100, 60))
+    assert r > 250 and g < 10 and b < 10
+    name = layer.crop((60, 35, 140, 55)).getchannel("A").getbbox()
+    assert name is not None
+    faint = render.city_label_layer((200, 100), [(100, 60, 100, 45, "Austin")], "dark")
+    assert faint.getpixel((100, 60))[3] == round(255 * render.CITY_LABEL_OPACITY)

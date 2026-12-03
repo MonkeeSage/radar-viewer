@@ -50,13 +50,13 @@ class FrameLoader:
     For each frame slot, frames holds the finished frame, the exception that
     stopped it, or None while pending; alerts holds the alerts in view,
     filled in before the frame itself (only with timed overlays). A set of
-    frames is kept per combination of overlays and of the markers and
-    stations shown (show_markers, show_stations), and a set of alerts per
-    combination of overlays, so toggling one back is instant. Toggling the
-    markers or stations draws the frames again from their maps, which are
-    kept for that (only with markers or stations).
+    frames is kept per combination of overlays and of the decorations shown
+    (show_markers, show_stations, show_states, show_cities), and a set of
+    alerts per combination of overlays, so toggling one back is instant.
+    Toggling a decoration draws the frames again from their maps, which are
+    kept for that (only with decorations to toggle).
 
-    compose draws each fetched map with the legend, stations and markers,
+    compose draws each fetched map with the legend and decorations,
     and encode turns the result into what frames holds. With a cache_format
     name, its output (which must then be bytes) is kept in the shared cache
     under that name. on_update is called from the fetch thread whenever a
@@ -64,6 +64,9 @@ class FrameLoader:
     """
 
     cache_format: str | None = None
+    # What can be drawn on the maps, in the order of decorations(); each
+    # is drawn if its show_<name> is set and there are any.
+    DECORATIONS = ("markers", "stations", "states", "cities")
 
     def __init__(
         self,
@@ -82,6 +85,15 @@ class FrameLoader:
         station_color: tuple[int, int, int] | None = None,
         station_opacity: float = render.STATION_OPACITY,
         station_size: int = render.TOWER_HEIGHT,
+        states: list[tuple[float, float, str, int]] | None = None,
+        state_color: tuple[int, int, int] | None = None,
+        state_opacity: float = render.STATE_LABEL_OPACITY,
+        show_states: bool = False,
+        cities: list[tuple[float, float, float, float, str]] | None = None,
+        city_color: tuple[int, int, int] | None = None,
+        city_opacity: float = render.CITY_LABEL_OPACITY,
+        city_size: int = render.CITY_LABEL_SIZE,
+        show_cities: bool = False,
     ) -> None:
         self.layer = layer
         self.times = times
@@ -99,16 +111,26 @@ class FrameLoader:
         self.station_color = station_color
         self.station_opacity = station_opacity
         self.station_size = station_size
+        # State and city labels, placed whether shown or not (see
+        # labels.place_states and place_cities), so they can be toggled on.
+        self.states = states or []
+        self.state_color = state_color
+        self.state_opacity = state_opacity
+        self.cities = cities or []
+        self.city_color = city_color
+        self.city_opacity = city_opacity
+        self.city_size = city_size
         self.show_markers = True
         self.show_stations = True
+        self.show_states = show_states
+        self.show_cities = show_cities
         self.on_update = on_update
         self._frames: dict[tuple, list] = {}
         self._alerts: dict[tuple[str, ...], list] = {}
         # Fetched maps by (overlays, frame), to draw again on a toggle.
         self._maps: dict[tuple[tuple[str, ...], int], bytes] = {}
         # Drawn by the fetcher when first needed.
-        self._station_layer: Any = None
-        self._marker_layer: Any = None
+        self._layer_cache: dict[str, Any] = {}
         self._select()
         self._fetcher: threading.Thread | None = None
         # Wakes the fetcher when a toggle gives it more to fetch.
@@ -124,11 +146,11 @@ class FrameLoader:
     def encode(self, image) -> Any:
         return image
 
-    def decorations(self) -> tuple[bool, bool]:
-        """Whether markers and stations are drawn: shown, and there are any."""
-        return (
-            bool(self.markers) and self.show_markers,
-            bool(self.stations) and self.show_stations,
+    def decorations(self) -> tuple[bool, ...]:
+        """Whether each of DECORATIONS is drawn: shown, and there are any."""
+        return tuple(
+            bool(getattr(self, name)) and getattr(self, f"show_{name}")
+            for name in self.DECORATIONS
         )
 
     def _select(self) -> None:
@@ -162,10 +184,13 @@ class FrameLoader:
         self.overlays = overlays
         self._reselect(current)
 
-    def set_decorations(self, markers: bool, stations: bool, current: int | None) -> None:
-        """Show or hide the markers and stations, drawing any missing frames from current on."""
-        self.show_markers, self.show_stations = markers, stations
+    def set_decoration(self, name: str, on: bool, current: int | None) -> None:
+        """Show or hide one of DECORATIONS, drawing any missing frames from current on."""
+        setattr(self, f"show_{name}", on)
         self._reselect(current)
+
+    def toggle_decoration(self, name: str, current: int | None) -> None:
+        self.set_decoration(name, not getattr(self, f"show_{name}"), current)
 
     def _toggle_overlay(self, name: str, current: int | None) -> None:
         if name in self.overlays:
@@ -192,7 +217,7 @@ class FrameLoader:
         overlays: tuple[str, ...],
         tag: str | None,
         legend: str | None,
-        decorations: tuple[bool, bool],
+        decorations: tuple[bool, ...],
     ) -> str | None:
         """Cache key for an encoded frame; None if it can't be cached (yet).
 
@@ -215,7 +240,7 @@ class FrameLoader:
             tag,
             legend,
         ]
-        markers, stations = decorations
+        markers, stations, states, cities = decorations
         if markers:
             spec += [self.markers, self.marker_color, self.marker_opacity, self.marker_size]
         if stations:
@@ -226,6 +251,10 @@ class FrameLoader:
                 self.station_opacity,
                 self.station_size,
             ]
+        if states:
+            spec += ["states", self.states, self.state_color, self.state_opacity]
+        if cities:
+            spec += ["cities", self.cities, self.city_color, self.city_opacity, self.city_size]
         return json.dumps(spec)
 
     @staticmethod
@@ -243,31 +272,49 @@ class FrameLoader:
         if self.on_update is not None:
             self.on_update()
 
-    def _layers(self, decorations: tuple[bool, bool]) -> list:
-        """The station and marker layers to draw, bottom first; made once each."""
-        markers, stations = decorations
+    def _make_layer(self, name: str) -> Any:
+        if name == "states":
+            return render.state_label_layer(
+                self.size, self.states, self.theme, self.state_color, self.state_opacity
+            )
+        if name == "cities":
+            return render.city_label_layer(
+                self.size,
+                self.cities,
+                self.theme,
+                self.city_color,
+                self.city_opacity,
+                self.city_size,
+            )
+        if name == "stations":
+            return render.station_layer(
+                self.size,
+                self.stations,
+                self.station_color,
+                self.station_opacity,
+                self.station_size,
+            )
+        return render.marker_layer(
+            self.size,
+            self.markers,
+            self.theme,
+            self.marker_color,
+            self.marker_opacity,
+            self.marker_size,
+        )
+
+    def _layers(self, decorations: tuple[bool, ...]) -> list:
+        """The decoration layers to draw, bottom first; made once each.
+
+        State labels go at the bottom, then city labels, stations and markers.
+        """
+        shown = dict(zip(self.DECORATIONS, decorations))
         layers = []
-        if stations:
-            if self._station_layer is None:
-                self._station_layer = render.station_layer(
-                    self.size,
-                    self.stations,
-                    self.station_color,
-                    self.station_opacity,
-                    self.station_size,
-                )
-            layers.append(self._station_layer)
-        if markers:
-            if self._marker_layer is None:
-                self._marker_layer = render.marker_layer(
-                    self.size,
-                    self.markers,
-                    self.theme,
-                    self.marker_color,
-                    self.marker_opacity,
-                    self.marker_size,
-                )
-            layers.append(self._marker_layer)
+        for name in ("states", "cities", "stations", "markers"):
+            if shown[name]:
+                if name not in self._layer_cache:
+                    self._layer_cache[name] = self._make_layer(name)
+                layers.append(self._layer_cache[name])
         return layers
 
     def _fetch_all(self) -> None:
@@ -280,7 +327,7 @@ class FrameLoader:
             except Exception:
                 pass  # The legend is optional; frames still render without it.
         # Maps are kept to draw again only if a toggle can need them.
-        keep_maps = bool(self.markers or self.stations)
+        keep_maps = any(getattr(self, name) for name in self.DECORATIONS)
         # Fetched the first time a timed overlay is shown.
         snapshots: dict[str, tuple[str, ...]] | Exception | None = None
         while True:

@@ -200,6 +200,61 @@ def add_view_options(
         ),
     )
     parser.add_argument(
+        "--state-labels",
+        action="store_true",
+        default=None if r else False,
+        help="write each state's name (or abbreviation, where the name doesn't fit) "
+        "at its center (the a key toggles them)",
+    )
+    parser.add_argument(
+        "--state-label-opacity",
+        type=percent,
+        default=round(render.STATE_LABEL_OPACITY * 100),
+        metavar="PERCENT",
+        help="state label opacity from 0 to 100 (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--state-label-size",
+        type=positive_int,
+        default=render.STATE_LABEL_SIZE,
+        metavar="PX",
+        help="state label font size in pixels; smaller states get smaller "
+        "labels (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--state-label-color",
+        type=parse_color,
+        metavar="HEX",
+        help="state label color (default: white on the dark theme, black on light)",
+    )
+    parser.add_argument(
+        "--city-labels",
+        action="store_true",
+        default=None if r else False,
+        help="mark major cities with a dot and their name; fewer are shown on "
+        "maps of larger areas (the c key toggles them)",
+    )
+    parser.add_argument(
+        "--city-label-opacity",
+        type=percent,
+        default=round(render.CITY_LABEL_OPACITY * 100),
+        metavar="PERCENT",
+        help="city dot and name opacity from 0 to 100 (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--city-label-size",
+        type=positive_int,
+        default=render.CITY_LABEL_SIZE,
+        metavar="PX",
+        help="city name font size in pixels; the dot grows with it (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--city-label-color",
+        type=parse_color,
+        metavar="HEX",
+        help="city dot and name color (default: white on the dark theme, black on light)",
+    )
+    parser.add_argument(
         "-n",
         "--count",
         type=positive_int,
