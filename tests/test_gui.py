@@ -267,6 +267,18 @@ def test_missing_pyside_message(monkeypatch, capsys):
     assert "install radar-viewer[gui]" in capsys.readouterr().err
 
 
+def test_install_desktop_flag(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(gui.desktop, "program", lambda: ["radar-gui"])
+    assert gui.main(["-s", "KFWS", "--install-desktop", "--loop"]) == 0
+    entry = tmp_path / "applications" / "radar-gui.desktop"
+    assert "Exec=radar-gui -s KFWS --loop\n" in entry.read_text()
+    assert str(entry) in capsys.readouterr().out
+    # Bad options are rejected rather than written into the entry.
+    with pytest.raises(SystemExit):
+        gui.main(["--install-desktop", "-n", "zero"])
+
+
 def test_info_flag_opens_info(qapp, make_window):
     window = make_window("-r", "conus", "-i", "-n", "2")
     wait(qapp, lambda: window.text is not None and window.text.isVisible())

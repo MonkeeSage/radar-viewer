@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Radar Viewer
+GenericName=Weather Radar
+Comment=View NOAA NEXRAD/TDWR radar loops
+Exec=radar-gui
+Icon=radar-gui
+Terminal=false
+Categories=Science;Geoscience;
+Keywords=weather;radar;nexrad;tdwr;noaa;
+StartupWMClass=radar-gui

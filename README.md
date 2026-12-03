@@ -215,6 +215,21 @@ runs (in `~/.config/radar-viewer/radar-gui.conf`); options given on the
 command line override them. Markers and their style, `--size` and the cache
 options apply only to the run they're given for.
 
+### Applications menu
+
+```sh
+radar-gui --install-desktop                     # plain radar-gui
+radar-gui --install-desktop -s KFWS -o warnings # starts with these options
+```
+
+`--install-desktop` adds Radar Viewer to your desktop's applications menu
+and exits. It writes `applications/radar-gui.desktop` and the icon
+`icons/hicolor/scalable/apps/radar-gui.svg` under `$XDG_DATA_HOME`
+(default `~/.local/share`). Any other options you give it become the ones the
+menu entry starts with. The entry runs this `radar-gui` by its full path, so
+it works without `radar-gui` on the menu's `PATH`. Run it again to change the
+options. To remove it, delete those two files.
+
 ## Cache
 
 To go easy on the weather service, fetched imagery and alerts are cached on

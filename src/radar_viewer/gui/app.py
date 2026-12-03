@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from importlib import resources
 from typing import Any
 
 from PIL import Image
@@ -33,6 +34,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QFont,
+    QIcon,
     QImage,
     QKeySequence,
     QMouseEvent,
@@ -78,7 +80,7 @@ from ..options import (
     overlays_epilog,
     size_or_native,
 )
-from . import PROG
+from . import PROG, desktop
 
 ORGANIZATION = "radar-viewer"
 # Without --size, frames are fetched to fit in this fraction of the screen's
@@ -1512,17 +1514,39 @@ def build_parser() -> argparse.ArgumentParser:
         "station; slow, and memory hungry). Default: to fit in half the "
         "screen's width and height. Frames are scaled to fit the window",
     )
+    parser.add_argument(
+        desktop.FLAG,
+        action="store_true",
+        help="add radar-gui to your applications menu, with a desktop entry and "
+        "icon under $XDG_DATA_HOME (default ~/.local/share), and exit. The "
+        "other options given here become the ones it starts with",
+    )
     add_version(parser)
     return parser
 
 
 def run(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
     args = build_parser().parse_args(argv)
+    if args.install_desktop:
+        try:
+            paths = desktop.install(desktop.without_flag(argv))
+        except OSError as e:
+            print(f"{PROG}: can't install the desktop entry: {e}", file=sys.stderr)
+            return 1
+        for path in paths:
+            print(f"installed {path}")
+        return 0
     api.USER_AGENT = f"{PROG}/{__version__}"
     api.cache = Cache(args.cache_dir or default_dir(), args.cache_size * 1024 * 1024)
     app = QApplication.instance() or QApplication([PROG])
     app.setOrganizationName(ORGANIZATION)
     app.setApplicationName(PROG)
+    # Matches the window to the desktop entry, for its icon on Wayland.
+    app.setDesktopFileName(PROG)
+    with resources.as_file(desktop.icon_resource()) as icon:
+        app.setWindowIcon(QIcon(str(icon)))
     window = MainWindow(args, QSettings(ORGANIZATION, PROG))
     window.show()
     return app.exec()

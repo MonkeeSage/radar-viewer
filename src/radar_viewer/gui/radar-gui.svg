@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="screen" cx="64" cy="64" r="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f4423"/>
+      <stop offset="1" stop-color="#03160a"/>
+    </radialGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4a40"/>
+      <stop offset="1" stop-color="#141c17"/>
+    </linearGradient>
+    <!-- Fades from the trailing edge of the sweep to its leading edge. -->
+    <linearGradient id="sweep" x1="54.62" y1="10.82" x2="105.37" y2="29.29"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2ee66b" stop-opacity="0"/>
+      <stop offset="1" stop-color="#2ee66b" stop-opacity="0.8"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="62" fill="url(#bezel)"/>
+  <circle cx="64" cy="64" r="54" fill="url(#screen)"/>
+  <g fill="none" stroke="#2ee66b" stroke-opacity="0.45" stroke-width="1.5">
+    <circle cx="64" cy="64" r="18"/>
+    <circle cx="64" cy="64" r="36"/>
+    <path d="M64 10V118M10 64H118"/>
+  </g>
+  <path d="M64 64L54.62 10.82A54 54 0 0 1 105.37 29.29Z" fill="url(#sweep)"/>
+  <path d="M64 64L105.37 29.29" stroke="#8dffad" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="81" cy="35" r="3.5" fill="#b8ffca"/>
+  <circle cx="74" cy="25" r="2.5" fill="#5cf08a" fill-opacity="0.8"/>
+  <circle cx="42" cy="86" r="2.5" fill="#2ee66b" fill-opacity="0.5"/>
+  <circle cx="83" cy="94" r="2" fill="#2ee66b" fill-opacity="0.4"/>
+  <circle cx="64" cy="64" r="3" fill="#8dffad"/>
+  <circle cx="64" cy="64" r="54" fill="none" stroke="#2ee66b" stroke-width="3"/>
+</svg>
