@@ -441,6 +441,37 @@ def fetch_frame(
     )
 
 
+_GRID_HIGH_RE = re.compile(rb"<gml:high>\s*(\d+)\s+(\d+)\s*</gml:high>")
+
+
+def native_size(layer: Layer) -> int:
+    """The longest side, in pixels, of the grid the layer's data is stored in.
+
+    This is the server's own resolution, from WCS DescribeCoverage: 7406 for
+    a NEXRAD station, 7000 for the CONUS mosaic.
+    """
+    data = _get(
+        f"{BASE_URL}/{layer.workspace}/ows",
+        {
+            "service": "WCS",
+            "version": "2.0.1",
+            "request": "DescribeCoverage",
+            "coverageId": f"{layer.workspace}__{layer.name}",
+        },
+        ttl=DAY,
+        check=_check_grid,
+    )
+    m = _GRID_HIGH_RE.search(data)
+    assert m is not None  # see _check_grid
+    # The grid envelope gives the highest index on each axis.
+    return max(int(m.group(1)), int(m.group(2))) + 1
+
+
+def _check_grid(data: bytes) -> None:
+    if not _GRID_HIGH_RE.search(data):
+        raise ApiError(f"server returned an error: {_service_exception(data)}")
+
+
 def fetch_legend(layer: Layer) -> bytes:
     return _get_image(
         f"{BASE_URL}/ows",

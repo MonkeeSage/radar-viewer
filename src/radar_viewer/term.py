@@ -44,6 +44,8 @@ _KEYS = {
     b"W": "warnings",
     b"l": "loop",
     b"L": "loop",
+    b"i": "info",
+    b"I": "info",
     b"t": "markers",
     b"T": "markers",
     b"k": "up",

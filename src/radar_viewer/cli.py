@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import math
 import re
 import sys
@@ -13,12 +11,18 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 
 from radar_data import api
-from radar_data.cache import DEFAULT_LIMIT_MB, Cache, default_dir
+from radar_data.cache import Cache, default_dir
 
-from . import __version__, render, sixel
+from . import __version__, info, render, sixel
+from .frames import FrameLoader, group_alerts
+from .options import (
+    Marker,
+    add_version,
+    add_view_options,
+    overlays_epilog,
+)
 from .term import CSI, ESC, Terminal
 
 PROG = "radar-sixel"
@@ -42,31 +46,6 @@ def fill_line(text: str, cols: int) -> str:
     """
     pad = cols - len(SGR_RE.sub("", text))
     return f"{text}{CSI}0;8m{' ' * pad}{CSI}0m" if pad > 0 else text
-
-
-@dataclass(frozen=True)
-class Marker:
-    lat: float
-    lon: float
-    label: str = ""
-
-    def __str__(self) -> str:
-        where = f"{self.lat:g},{self.lon:g}"
-        return f"{self.label!r} ({where})" if self.label else where
-
-
-def parse_marker(value: str) -> Marker:
-    """argparse type for --marker LAT,LON[,LABEL]."""
-    parts = value.split(",", 2)
-    if len(parts) < 2:
-        raise argparse.ArgumentTypeError(f"expected LAT,LON[,LABEL], got {value!r}")
-    try:
-        lat, lon = float(parts[0]), float(parts[1])
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"invalid coordinates in {value!r}") from None
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        raise argparse.ArgumentTypeError(f"coordinates out of range in {value!r}")
-    return Marker(lat, lon, parts[2].strip() if len(parts) > 2 else "")
 
 
 def side_panel(
@@ -109,18 +88,22 @@ def place_markers(
 
 @dataclass
 class Messages:
-    """State of the full-text alert view for one frame."""
+    """State of the full-text view for one frame: alert messages or station info."""
 
     index: int
     alerts: list[api.Alert]
+    # "messages" or "info": the key that opened the view, and closes it.
+    kind: str = "messages"
     offset: int = 0
     drawn: str = ""
     # Identity token: the text fetcher stops once the view is closed.
     token: object = field(default_factory=object)
 
 
-class Slideshow:
-    """Fetches frames serially in the background while the UI plays them."""
+class Slideshow(FrameLoader):
+    """Plays a station's frames in the terminal as the loader fetches them."""
+
+    cache_format = "sixel"
 
     def __init__(
         self,
@@ -139,29 +122,32 @@ class Slideshow:
         marker_size: int = render.PIN_HEIGHT,
         station_index: int = 0,
         station_count: int = 1,
+        layers: dict[str, api.Layer] | None = None,
     ) -> None:
+        super().__init__(
+            layer,
+            times,
+            size,
+            theme,
+            legend,
+            overlays,
+            markers,
+            marker_color,
+            marker_opacity,
+            marker_size,
+        )
         self.term = term
-        self.layer = layer
-        self.times = times
-        self.size = size
-        self.theme = theme
         self.delay = delay
         self.loop = loop
-        self.legend = legend
-        self.overlays = overlays
-        # Marker pixel positions and labels, already limited to the map.
-        self.markers = markers or []
-        self.marker_color = marker_color
-        self.marker_opacity = marker_opacity
-        self.marker_size = marker_size
         # Position among the -s stations the s key cycles through.
         self.station_index = station_index
         self.station_count = station_count
-        # Frames, frames without markers, and alerts for each set of timed
-        # overlays shown so far, keyed by that set; the h and w keys switch
-        # between them.
-        self._cache: dict[tuple[str, ...], tuple[list, list, list]] = {}
-        self._select()
+        # Every product at the station, for the i key.
+        self.layers = layers or {layer.product: layer}
+        # The station's list entry and the server's resolution, looked up
+        # the first time the i key is pressed.
+        self.station_info: api.Station | str | None = None
+        self.native: int | str | None = None
         self.show_markers = True
         # Full alert text by URL, shared between frames.
         self.texts: dict[str, api.AlertText | Exception] = {}
@@ -169,155 +155,14 @@ class Slideshow:
         self._status = ""
         # Side panel lines on screen.
         self._panel: list[str] = []
-        self._fetcher: threading.Thread | None = None
-        # Wakes the fetcher when an overlay toggle gives it more to fetch.
-        self._wake = threading.Condition()
-        # Frame the fetcher starts from: the one on screen when toggled.
-        self._fetch_from = 0
         # The timed overlays of the frame on screen.
         self._shown_timed: tuple[str, ...] | None = None
         # (current, target, playing), kept so switching back to this station
         # resumes where it left off.
         self._position: tuple[int | None, int, bool] = (None, 0, True)
 
-    def _select(self) -> None:
-        """Point frames, plain and alerts at the cache for the current overlays."""
-        self.timed = tuple(o for o in api.OVERLAYS if o in self.overlays and api.OVERLAYS[o].timed)
-        n = len(self.times)
-        # Each frame slot holds encoded sixel bytes, the fetch error, or None
-        # (pending). plain holds the same frames without markers, filled in
-        # just before frames; alerts holds the alerts in view per frame,
-        # filled in before the frame itself.
-        self.frames, self.plain, self.alerts = self._cache.setdefault(
-            self.timed, ([None] * n, [None] * n, [None] * n)
-        )
-
-    def _toggle_overlay(self, name: str, current: int | None) -> None:
-        with self._wake:
-            if name in self.overlays:
-                self.overlays = tuple(o for o in self.overlays if o != name)
-            else:
-                self.overlays += (name,)
-            self._select()
-            self._fetch_from = current or 0
-            self._wake.notify()
-
-    def _next_fetch(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple, int] | None:
-        """The overlays, timed overlays, cache entry and frame to fetch next."""
-        n = len(self.times)
-        for k in range(n):
-            i = (self._fetch_from + k) % n
-            if self.frames[i] is None:
-                return self.overlays, self.timed, (self.frames, self.plain, self.alerts), i
-        return None
-
-    def _render_key(
-        self, ts: str, overlays: tuple[str, ...], tag: str | None, legend: str | None, markers: bool
-    ) -> str | None:
-        """Cache key for an encoded frame; None if it can't be cached yet.
-
-        tag is the overlay snapshots (see api.snapshot_tag), legend a digest
-        of the legend image.
-        """
-        if tag is None:
-            return None
-        # Everything the encoded image depends on; the version covers changes
-        # to how frames are drawn and encoded.
-        spec: list = [
-            "sixel",
-            __version__,
-            self.layer.qualified_name,
-            self.layer.bbox,
-            ts,
-            self.size,
-            self.theme,
-            overlays,
-            tag,
-            legend,
-        ]
-        if markers:
-            spec += [self.markers, self.marker_color, self.marker_opacity, self.marker_size]
-        return json.dumps(spec)
-
-    @staticmethod
-    def _load(key: str | None) -> bytes | None:
-        entry = api.cache.get(key) if key else None
-        return entry.data if entry else None
-
-    @staticmethod
-    def _encode(key: str | None, image) -> bytes:
-        data = sixel.encode(image)
-        if key:
-            api.cache.put(key, data)
-        return data
-
-    def _fetch_all(self) -> None:
-        legend = legend_id = None
-        if self.legend:
-            try:
-                png = api.fetch_legend(self.layer)
-                legend = render.load_legend(png)
-                legend_id = hashlib.sha256(png).hexdigest()
-            except Exception:
-                pass  # The legend is optional; frames still render without it.
-        markers = None
-        if self.markers:
-            markers = render.marker_layer(
-                self.size,
-                self.markers,
-                self.theme,
-                self.marker_color,
-                self.marker_opacity,
-                self.marker_size,
-            )
-        # Fetched the first time a timed overlay is shown.
-        snapshots: dict[str, tuple[str, ...]] | Exception | None = None
-        while True:
-            with self._wake:
-                while (work := self._next_fetch()) is None:
-                    self._wake.wait()
-            overlays, timed, (frames, plain, alerts), i = work
-            ts = self.times[i]
-            if timed:
-                if snapshots is None:
-                    try:
-                        snapshots = api.overlay_times()
-                    except Exception as e:
-                        snapshots = e
-                try:
-                    if isinstance(snapshots, Exception):
-                        raise snapshots
-                    alerts[i] = api.fetch_alerts(timed, self.layer.bbox, ts, snapshots)
-                except Exception as e:
-                    alerts[i] = e
-            known = snapshots if isinstance(snapshots, dict) else None
-            tag = api.snapshot_tag(overlays, ts, known)
-            try:
-                # Without markers, plain and frames are the same image.
-                key = self._render_key(ts, overlays, tag, legend_id, markers is not None)
-                plain_key = self._render_key(ts, overlays, tag, legend_id, False)
-                frame = self._load(key)
-                bare = self._load(plain_key) if markers is not None else frame
-                if frame is None or bare is None:
-                    png = api.fetch_frame(
-                        self.layer,
-                        ts,
-                        *self.size,
-                        render.bgcolor(self.theme),
-                        overlays,
-                        snapshots=known,
-                    )
-                    if markers is not None and bare is None:
-                        bare = self._encode(plain_key, render.compose(png, legend, self.theme))
-                    if frame is None:
-                        frame = self._encode(
-                            key, render.compose(png, legend, self.theme, markers)
-                        )
-                if markers is not None:
-                    plain[i] = bare
-                frames[i] = frame
-            except Exception as e:
-                plain[i] = frames[i] = e
+    def encode(self, image) -> bytes:
+        return sixel.encode(image)
 
     def _show(self, index: int) -> None:
         hidden = self.markers and not self.show_markers
@@ -342,7 +187,7 @@ class Slideshow:
     def _status_text(self, current: int | None, target: int, playing: bool) -> str:
         n = len(self.times)
         cols = self.term.size()[1] or 80
-        loaded = sum(f is not None for f in self.frames)
+        loaded = self.loaded()
         parts = [f"{self.layer.workspace.upper()} {self.layer.product}"]
         if self.overlays:
             parts[0] += f" +{','.join(self.overlays)}"
@@ -367,6 +212,7 @@ class Slideshow:
         help_text = "space: play/pause  ←/→: step  "
         if self.timed:
             help_text += "m: messages  "
+        help_text += "i: info  "
         help_text += f"l: {'stop looping' if self.loop else 'loop'}  "
         for key, name in (("h", "hazards"), ("w", "warnings")):
             help_text += f"{key}: {'hide' if name in self.overlays else 'show'} {name}  "
@@ -389,20 +235,18 @@ class Slideshow:
         if not alerts:
             return "no active alerts in view"
         # Alerts come most severe first; the first event type is summarized.
-        event = alerts[0].event
-        group = [a for a in alerts if a.event == event]
-        text = event if len(group) == 1 else f"{event} \u00d7{len(group)}"
-        offices = sorted({a.wfo for a in group if a.wfo})
-        if offices:
-            text += f"  {', '.join(offices)}"
-        ends = [a.ends for a in group if a.ends]
-        if ends:
-            text += f"  until {max(ends):%a %H:%M} UTC"
-        others = len({a.event for a in alerts}) - 1
+        groups = group_alerts(alerts)
+        group = groups[0]
+        text = group.event if group.count == 1 else f"{group.event} \u00d7{group.count}"
+        if group.offices:
+            text += f"  {', '.join(group.offices)}"
+        if group.ends:
+            text += f"  until {group.ends:%a %H:%M} UTC"
+        others = len(groups) - 1
         more = f"  (+{others} more, m: messages)" if others else ""
         # Keep the count visible by shortening the summary instead.
         text = text[: max(cols - len(more), 0)]
-        color = SIG_COLORS.get(alerts[0].sig)
+        color = SIG_COLORS.get(group.sig)
         return (f"{CSI}{color}m{text}{CSI}0m" if color else text) + more[: cols - len(text)]
 
     def _panel_lines(self, index: int | None, width: int, height: int) -> list[str]:
@@ -416,22 +260,17 @@ class Slideshow:
         header = f"{CSI}1m{f'Alerts in view at {when:%H:%M} UTC'[:width]}{CSI}0m"
         if not alerts:
             return [header, "none"][:height]
-        groups: dict[str, list[api.Alert]] = {}
-        for alert in alerts:
-            groups.setdefault(alert.event, []).append(alert)
         blocks = []
-        for event, group in groups.items():
-            title = (event if len(group) == 1 else f"{event} \u00d7{len(group)}")[:width]
-            color = SIG_COLORS.get(group[0].sig)
-            block = [f"{CSI}1;{color}m{title}{CSI}0m" if color else title]
-            offices = sorted({a.wfo for a in group if a.wfo})
-            if offices:
+        for group in group_alerts(alerts):
+            title = group.event if group.count == 1 else f"{group.event} \u00d7{group.count}"
+            color = SIG_COLORS.get(group.sig)
+            block = [f"{CSI}1;{color}m{title[:width]}{CSI}0m" if color else title[:width]]
+            if group.offices:
                 block += textwrap.wrap(
-                    ", ".join(offices), width, initial_indent="  ", subsequent_indent="  "
+                    ", ".join(group.offices), width, initial_indent="  ", subsequent_indent="  "
                 )
-            ends = [a.ends for a in group if a.ends]
-            if ends:
-                block.append(f"  until {max(ends):%a %H:%M} UTC"[:width])
+            if group.ends:
+                block.append(f"  until {group.ends:%a %H:%M} UTC"[:width])
             blocks.append(block)
         lines = [header]
         for i, block in enumerate(blocks):
@@ -470,6 +309,39 @@ class Slideshow:
         threading.Thread(
             target=self._fetch_texts, args=(self.messages,), daemon=True
         ).start()
+
+    def _open_info(self, index: int) -> None:
+        self.messages = Messages(index, [], kind="info")
+        if self.station_info is None:
+            self.station_info = self.native = "loading..."
+            threading.Thread(target=self._fetch_info, daemon=True).start()
+
+    def _fetch_info(self) -> None:
+        try:
+            self.station_info = info.lookup_station(self.layer.workspace) or ""
+        except Exception as e:
+            self.station_info = f"could not look up the station: {e}"
+        try:
+            self.native = api.native_size(self.layer)
+        except Exception as e:
+            self.native = f"unknown ({e})"
+
+    def _info_lines(self, index: int, width: int) -> list[str]:
+        sections = info.describe(
+            self.layers,
+            self.layer.product,
+            station=self.station_info,
+            count=len(self.times),
+            overlays=self.overlays,
+            size=self.size,
+            native=self.native,
+            current=index,
+            alerts=self.alerts[index] if self.timed else None,
+        )
+        return [
+            f"{CSI}1m{line}{CSI}0m" if line and not line.startswith(" ") else line
+            for line in info.text_lines(sections, width)
+        ]
 
     def _fetch_texts(self, messages: Messages) -> None:
         for alert in messages.alerts:
@@ -519,20 +391,25 @@ class Slideshow:
         assert messages is not None
         rows, cols = self.term.size()[:2]
         rows, cols = rows or 24, cols or 80
-        lines = self._message_lines(messages.alerts, max(cols - 1, 20))
+        if messages.kind == "info":
+            lines = self._info_lines(messages.index, max(cols - 1, 20))
+        else:
+            lines = self._message_lines(messages.alerts, max(cols - 1, 20))
         page = max(rows - 1, 1)
         messages.offset = min(max(messages.offset, 0), max(len(lines) - page, 0))
         shown = lines[messages.offset : messages.offset + page]
         body = shown + [""] * (page - len(shown))
         loaded = sum(a.url in self.texts for a in messages.alerts)
         when = api.parse_time(self.times[messages.index])
+        what = "station info" if messages.kind == "info" else "alerts"
         footer = (
-            f"alerts at {when:%H:%M} UTC  lines {messages.offset + 1}-"
+            f"{what} at {when:%H:%M} UTC  lines {messages.offset + 1}-"
             f"{messages.offset + len(shown)}/{len(lines)}"
         )
         if loaded < len(messages.alerts):
             footer += f"  loading {loaded}/{len(messages.alerts)}..."
-        footer += "  \u2191/\u2193 PgUp/PgDn: scroll  m/esc: back  q: quit"
+        back = "i" if messages.kind == "info" else "m"
+        footer += f"  \u2191/\u2193 PgUp/PgDn: scroll  {back}/esc: back  q: quit"
         screen = (
             f"{CSI}H{CSI}2J"
             + "".join(f"{CSI}{y};1H{fill_line(line, cols)}" for y, line in enumerate(body, 1))
@@ -557,9 +434,7 @@ class Slideshow:
     def run(self) -> str:
         """Play until quit; return "quit", or "station" to switch stations."""
         n = len(self.times)
-        if self._fetcher is None:
-            self._fetcher = threading.Thread(target=self._fetch_all, daemon=True)
-            self._fetcher.start()
+        self.start()
 
         current, target, playing = self._position
         if current is None or self.frames[current] is None:
@@ -578,10 +453,14 @@ class Slideshow:
                 key = self.term.read_key(0.1)
                 if key == "quit":
                     return "quit"
-                if key in ("esc", "messages"):
+                if key == "esc" or key == self.messages.kind:
                     self.messages = None
                     assert current is not None
                     self._show(current)
+                elif key == "messages" and self.timed:
+                    self._open_messages(self.messages.index)
+                elif key == "info":
+                    self._open_info(self.messages.index)
                 elif key in SCROLL_KEYS:
                     self._scroll_messages(key)
                 continue
@@ -622,6 +501,10 @@ class Slideshow:
                 playing = False
                 target = current
                 self._open_messages(current)
+            elif key == "info" and current is not None:
+                playing = False
+                target = current
+                self._open_info(current)
             elif key == "loop":
                 self.loop = not self.loop
             elif key in ("hazards", "warnings"):
@@ -647,48 +530,6 @@ class Slideshow:
                 target = min(max(base + step, 0), n - 1)
 
 
-def _positive_int(value: str) -> int:
-    n = int(value)
-    if n < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return n
-
-
-def _non_negative_int(value: str) -> int:
-    n = int(value)
-    if n < 0:
-        raise argparse.ArgumentTypeError("must be 0 or more")
-    return n
-
-
-def _positive_float(value: str) -> float:
-    n = float(value)
-    if n <= 0:
-        raise argparse.ArgumentTypeError("must be greater than 0")
-    return n
-
-
-def _percent(value: str) -> int:
-    n = int(value)
-    if not 0 <= n <= 100:
-        raise argparse.ArgumentTypeError("must be from 0 to 100")
-    return n
-
-
-HEX_COLOR_RE = re.compile(r"#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
-
-
-def parse_color(value: str) -> tuple[int, int, int]:
-    """argparse type for a hex color: #RRGGBB or #RGB, the # optional."""
-    match = HEX_COLOR_RE.fullmatch(value.strip())
-    if not match:
-        raise argparse.ArgumentTypeError(f"expected a hex color like #FF8800, got {value!r}")
-    digits = match.group(1)
-    if len(digits) == 3:
-        digits = "".join(c * 2 for c in digits)
-    return tuple(int(digits[i : i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
@@ -696,10 +537,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Show the most recent NOAA radar captures for a station or region "
             "as a sixel slideshow."
         ),
-        epilog="overlays: "
-        + "; ".join(f"{k} = {o.description}" for k, o in api.OVERLAYS.items())
+        epilog=overlays_epilog()
         + ". keys: space play/pause, left/right step, m read alert messages "
-        "(with hazards/warnings), h/w show/hide hazards/warnings, l loop on/off, "
+        "(with hazards/warnings), i station info, h/w show/hide hazards/warnings, l loop on/off, "
         "t show/hide markers, s next station "
         "(with several -s), q or esc quit",
     )
@@ -726,109 +566,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="show a regional MRMS mosaic instead of a single station",
     )
     parser.add_argument(
+        "-i",
+        "--info",
+        action="store_true",
+        help="show everything known about the selected station or region (its "
+        "location, product, captures and products) and exit",
+    )
+    parser.add_argument(
         "--products",
         action="store_true",
         help="list the products for the selected station or region, marking the "
         "one selected and the captures that would be shown",
     )
-    parser.add_argument(
-        "-p",
-        "--product",
-        type=str.lower,
-        help="product to show (default: base reflectivity, i.e. sr_bref for "
-        "NEXRAD stations, bref1 for TDWR, bref_qcd for regions)",
-    )
-    parser.add_argument(
-        "-o",
-        "--overlay",
-        action="append",
-        default=[],
-        type=str.lower,
-        choices=list(api.OVERLAYS),
-        help="add a map overlay; repeat for more (see below)",
-    )
-    parser.add_argument(
-        "--marker",
-        action="append",
-        default=[],
-        type=parse_marker,
-        metavar="LAT,LON[,LABEL]",
-        help="mark a location on the map, with an optional label; repeat for more",
-    )
-    parser.add_argument(
-        "--marker-opacity",
-        type=_percent,
-        default=round(render.MARKER_OPACITY * 100),
-        metavar="PERCENT",
-        help="marker pin opacity from 0 to 100 (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--marker-size",
-        type=_positive_int,
-        default=render.PIN_HEIGHT,
-        metavar="PX",
-        help="marker pin height in pixels (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--marker-color",
-        type=parse_color,
-        metavar="HEX",
-        help="marker pin and label color, e.g. '#FF8800' (default: white on the "
-        "dark theme, black on light)",
-    )
-    parser.add_argument(
-        "-n",
-        "--count",
-        type=_positive_int,
-        default=10,
-        help="number of most recent captures to show (default: %(default)s)",
-    )
-    parser.add_argument(
-        "-d",
-        "--delay",
-        type=_positive_float,
-        default=1.5,
-        help="seconds between frames (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--loop", action="store_true", help="loop the slideshow instead of stopping"
-    )
-    parser.add_argument(
-        "--size",
-        type=_positive_int,
-        default=800,
-        help="maximum image width/height in pixels (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--theme",
-        choices=sorted(render.THEMES),
-        default="dark",
-        help="map background (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--no-legend", action="store_true", help="do not draw the color legend"
-    )
-    parser.add_argument(
-        "--cache-dir",
-        type=Path,
-        metavar="DIR",
-        help="where to keep fetched layers and rendered frames (default: "
-        "$XDG_CACHE_HOME/radar-viewer, or ~/.cache/radar-viewer)",
-    )
-    parser.add_argument(
-        "--cache-size",
-        type=_non_negative_int,
-        default=DEFAULT_LIMIT_MB,
-        metavar="MB",
-        help="cache size limit; the oldest files are deleted past it, and 0 "
-        "turns the cache off (default: %(default)s)",
+    add_view_options(
+        parser,
+        size_help="maximum image width/height in pixels (default: %(default)s; "
+        "shrunk to fit the terminal)",
     )
     parser.add_argument(
         "--force",
         action="store_true",
         help="skip the terminal sixel support check",
     )
-    parser.add_argument("-V", "--version", action="version", version=__version__)
+    add_version(parser)
     return parser
 
 
@@ -850,13 +610,23 @@ def print_stations(filter_text: str) -> None:
         print(f"{s.id.upper():<6}{s.name:<{width}}{s.wfo:<6}{lat}{lon}")
 
 
-def _time_range(times: list[str]) -> str:
-    if not times:
-        return "no captures"
-    first, last = api.parse_time(times[0]), api.parse_time(times[-1])
-    if first == last:
-        return f"{first:%Y-%m-%d %H:%M} UTC"
-    return f"{first:%Y-%m-%d %H:%M}\u2013{last:%H:%M} UTC"
+def print_info(
+    layers: dict[str, api.Layer], product: str, count: int, overlays: tuple[str, ...]
+) -> None:
+    """Print what -i shows: the station, product, captures and products."""
+    workspace = layers[product].workspace
+    try:
+        station: api.Station | str | None = info.lookup_station(workspace)
+    except api.ApiError as e:
+        station = f"could not look up the station: {e}"
+    try:
+        native: int | str = api.native_size(layers[product])
+    except api.ApiError as e:
+        native = f"unknown ({e})"
+    sections = info.describe(
+        layers, product, station=station, count=count, overlays=overlays, native=native
+    )
+    print("\n".join(info.text_lines(sections)))
 
 
 def print_products(
@@ -872,7 +642,7 @@ def print_products(
         shown = list(layer.times[-count:])
         print(
             f"{mark} {product:<{width}}{len(shown):>3}/{len(layer.times):<3} "
-            f"{_time_range(shown):<29} {layer.title}"
+            f"{info.time_range(shown):<29} {layer.title}"
         )
     if overlays:
         print("\nOverlays:")
@@ -948,20 +718,25 @@ def main(argv: list[str] | None = None) -> int:
                     f"(available: {', '.join(sorted(layers))})"
                 )
             selected.append((layers, product))
-        if args.products:
+        if args.info or args.products:
             for i, (layers, product) in enumerate(selected):
                 if i:
                     print()
-                print_products(layers, product, args.count, list(overlays))
+                if args.info:
+                    print_info(layers, product, args.count, overlays)
+                if args.info and args.products:
+                    print()
+                if args.products:
+                    print_products(layers, product, args.count, list(overlays))
             return 0
 
-        shown: list[tuple[api.Layer, list[str]]] = []
+        shown: list[tuple[api.Layer, list[str], dict[str, api.Layer]]] = []
         for layers, product in selected:
             layer = layers[product]
             times = list(layer.times[-args.count :])
             if not times:
                 raise api.ApiError(f"no captures available for {layer.name}")
-            shown.append((layer, times))
+            shown.append((layer, times, layers))
 
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.error("the slideshow needs an interactive terminal")
@@ -972,7 +747,7 @@ def main(argv: list[str] | None = None) -> int:
                     "this terminal does not report sixel support (use --force to try anyway)"
                 )
             shows = []
-            for i, (layer, times) in enumerate(shown):
+            for i, (layer, times, layers) in enumerate(shown):
                 size = fit_size(term, layer, args.size, not args.no_legend)
                 # Warnings go to the main screen, which is restored on exit.
                 markers = place_markers(
@@ -998,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
                         marker_size=args.marker_size,
                         station_index=i,
                         station_count=len(shown),
+                        layers=layers,
                     )
                 )
             term.enter_alt_screen()

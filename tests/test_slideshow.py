@@ -458,3 +458,24 @@ def test_fit_size_reserves_alert_line_only_without_panel(monkeypatch):
     # 20 pixel rows: status and help (plus one spare) vs. the extra alert line.
     assert wide == (800, 800 - 3 * 20 - 6)
     assert narrow == (800, 800 - 4 * 20 - 6)
+
+
+def test_info_view_pauses_and_returns(make_show, monkeypatch):
+    monkeypatch.setattr(
+        api, "list_stations", lambda: [api.Station("kabx", "Albuquerque", 35.15, -106.82, "ABQ")]
+    )
+    monkeypatch.setattr(api, "native_size", lambda layer: 7406)
+    keys = ["info"] + [None] * 10 + ["messages"] + [None] * 5 + ["info", None, "info"]
+    keys += [None] * 5 + ["space"] + [None] * 15
+    show, shown = make_show(keys, delay=0.001, overlays=("hazards",))
+    show.run()
+    # Paused on frame 0 while reading, redrawn on return, then resumed.
+    assert shown[:2] == [0, 0] and shown[-1] == 2
+    views = [s for s in show.term.screens if isinstance(s, str) and "station info at" in s]
+    assert views and "Albuquerque" in views[-1] and "7406 px" in views[-1]
+    assert "Capture:" in views[-1] and "Alerts in view:" in views[-1]
+    assert "i/esc: back" in views[-1]
+    # m switched to the messages, and i back to the info.
+    messages = [s for s in show.term.screens if isinstance(s, str) and "BODY u1" in s]
+    assert messages
+    assert "i: info" in show._status_text(0, 0, False)

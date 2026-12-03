@@ -174,3 +174,22 @@ def test_alert_text_only_from_weather_gov(monkeypatch):
     alert = api.Alert("Flood Warning", "KCRP", "W", "https://example.com/x", None)
     with pytest.raises(api.ApiError, match="unexpected alert URL"):
         api.fetch_alert_text(alert)
+
+
+def test_native_size(monkeypatch):
+    layer = api.Layer("conus", "bref_qcd", "", "", (0, 0, 1, 1), ())
+    requests = []
+
+    def get(url, params=None, **kwargs):
+        requests.append((url, params))
+        kwargs["check"](body)
+        return body
+
+    monkeypatch.setattr(api, "_get", get)
+    body = b"<gml:GridEnvelope><gml:low>0 0</gml:low><gml:high>6999 3499</gml:high></gml:GridEnvelope>"
+    assert api.native_size(layer) == 7000
+    assert requests[0][0].endswith("/conus/ows")
+    assert requests[0][1]["coverageId"] == "conus__conus_bref_qcd"
+    body = b"<ows:ExceptionReport><ows:ExceptionText>No such coverage</ows:ExceptionText>"
+    with pytest.raises(api.ApiError):
+        api.native_size(layer)

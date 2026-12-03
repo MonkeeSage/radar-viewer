@@ -30,6 +30,7 @@ xterm with `-ti vt340`, mlterm, Konsole, or tmux 3.4+ built with sixel).
 radar-sixel --list              # all stations with imagery
 radar-sixel --list fort         # filter by ID, name or forecast office
 radar-sixel -s KABX --products  # products available at a station
+radar-sixel -s KABX -i          # everything known about a station
 radar-sixel -s KABX             # last 10 base reflectivity captures
 radar-sixel -s KABX -n 1        # just the newest capture
 radar-sixel -s KFWS -p sr_bvel -n 5 -d 0.8 --loop --theme light
@@ -45,6 +46,12 @@ radar-sixel -r conus -p cref_qcd -n 5 --products # what would be shown
 station or region, marks the one `-p` (or the default) selects, shows the time
 range the newest `-n` captures cover, and describes any `-o` overlays.
 
+`-i, --info` prints everything known about the station or region and exits:
+its name, type, forecast office, location and coverage; the product, its
+captures (how many, the time they span and how often they come), the newest
+`-n` shown, the `-o` overlays and the server's native resolution; and every
+product at the station. With `--products` too, both are printed.
+
 The newest `-n` captures are fetched one at a time, oldest first, and the
 slideshow advances as each one finishes loading. It plays once and stays on
 the last frame until you quit (or loops with `--loop` or the `l` key).
@@ -54,6 +61,7 @@ the last frame until you quit (or loops with `--loop` or the `l` key).
 | space       | pause / resume (replays from the start at the end) |
 | left/right  | pause and step to the previous / next frame |
 | m           | read the full alert messages (with `-o hazards`/`-o warnings`) |
+| i           | show the station information, as `-i` does, plus the frame on screen |
 | h, w        | show / hide the `hazards` / `warnings` overlays |
 | l           | turn looping on / off                       |
 | t           | show / hide the `--marker` pins and labels  |

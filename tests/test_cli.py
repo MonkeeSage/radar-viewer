@@ -1,7 +1,7 @@
 import pytest
 
 from radar_data import api
-from radar_viewer import cli
+from radar_viewer import cli, options
 
 TIMES = tuple(f"2026-11-15T0{i}:00:00.000Z" for i in range(5))
 LAYERS = {
@@ -68,13 +68,13 @@ def test_bad_overlay_rejected(capsys):
 
 
 def test_parse_marker():
-    assert cli.parse_marker("32.75,-97.33") == cli.Marker(32.75, -97.33)
-    assert cli.parse_marker("32.75,-97.33, Fort Worth, TX") == cli.Marker(
+    assert options.parse_marker("32.75,-97.33") == options.Marker(32.75, -97.33)
+    assert options.parse_marker("32.75,-97.33, Fort Worth, TX") == options.Marker(
         32.75, -97.33, "Fort Worth, TX"
     )
     for bad in ("32.75", "north,west", "91,0", "0,181"):
         with pytest.raises(Exception):
-            cli.parse_marker(bad)
+            options.parse_marker(bad)
 
 
 def test_bad_marker_rejected(capsys):
@@ -84,7 +84,7 @@ def test_bad_marker_rejected(capsys):
 
 
 def test_markers_outside_map_are_skipped(capsys):
-    markers = [cli.Marker(0.5, 0.5, "in"), cli.Marker(5, 5, "out"), cli.Marker(-1, 0.5)]
+    markers = [options.Marker(0.5, 0.5, "in"), options.Marker(5, 5, "out"), options.Marker(-1, 0.5)]
     placed = cli.place_markers(markers, (0, 0, 1, 1), (100, 100))
     assert [label for *_, label in placed] == ["in"]
     err = capsys.readouterr().err
@@ -95,12 +95,12 @@ def test_markers_outside_map_are_skipped(capsys):
 
 
 def test_parse_color():
-    assert cli.parse_color("#FF8800") == (255, 136, 0)
-    assert cli.parse_color("ff8800") == (255, 136, 0)
-    assert cli.parse_color("#f80") == (255, 136, 0)
+    assert options.parse_color("#FF8800") == (255, 136, 0)
+    assert options.parse_color("ff8800") == (255, 136, 0)
+    assert options.parse_color("#f80") == (255, 136, 0)
     for bad in ("#ff88", "orange", "#gg0000"):
         with pytest.raises(Exception):
-            cli.parse_color(bad)
+            options.parse_color(bad)
 
 
 def test_marker_style_options(capsys):
@@ -115,3 +115,39 @@ def test_marker_style_options(capsys):
     with pytest.raises(SystemExit):
         cli.main(["-s", "kabx", "--marker-opacity", "101"])
     assert "must be from 0 to 100" in capsys.readouterr().err
+
+
+def test_info_prints_station_and_products(capsys, monkeypatch):
+    monkeypatch.setattr(api, "native_size", lambda layer: 7000)
+    assert cli.main(["-r", "conus", "-i", "-n", "2", "-o", "warnings"]) == 0
+    out = capsys.readouterr().out
+    assert "Type:     MRMS regional mosaic" in out
+    assert "Captures:          5, 2026-11-15 00:00–04:00 UTC" in out
+    assert "Interval:          about every 60 min" in out
+    assert "Showing:           newest 2, 2026-11-15 03:00–04:00 UTC" in out
+    assert "Overlays:          warnings" in out
+    assert "Server resolution: 7000 px on the longest side" in out
+    assert "  * bref_qcd" in out and "    cref_qcd" in out
+
+
+def test_info_looks_up_station(capsys, monkeypatch):
+    monkeypatch.setattr(
+        api, "list_stations", lambda: [api.Station("kabx", "Albuquerque", 35.15, -106.82, "ABQ")]
+    )
+
+    def native(layer):
+        raise api.ApiError("nope")
+
+    monkeypatch.setattr(api, "native_size", native)
+    monkeypatch.setattr(
+        api,
+        "workspace_layers",
+        lambda ws: {p: api.Layer(ws, p, "", "", (0, 0, 1, 1), TIMES) for p in ("sr_bref",)},
+    )
+    assert cli.main(["-s", "KABX", "--info", "--products"]) == 0
+    out = capsys.readouterr().out
+    assert "Name:            Albuquerque" in out
+    assert "Location:        35.1500°N, 106.8200°W" in out
+    assert "Server resolution: unknown (nope)" in out
+    # --products follows.
+    assert "KABX products (* = selected" in out
