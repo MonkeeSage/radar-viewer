@@ -166,6 +166,40 @@ def add_view_options(
         "dark theme, black on light)",
     )
     parser.add_argument(
+        "--show-stations",
+        action="store_true",
+        default=None if r else False,
+        help="draw a tower at the other radar stations on the map (the n key toggles them)"
+        + ("; clicking one opens it" if r else ""),
+    )
+    parser.add_argument(
+        "--station-labels",
+        action="store_true",
+        help="write each station's name above its tower",
+    )
+    parser.add_argument(
+        "--station-opacity",
+        type=percent,
+        default=round(render.STATION_OPACITY * 100),
+        metavar="PERCENT",
+        help="station tower opacity from 0 to 100 (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--station-size",
+        type=positive_int,
+        default=render.TOWER_HEIGHT,
+        metavar="PX",
+        help="station tower height in pixels (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--station-color",
+        type=parse_color,
+        metavar="HEX",
+        help="station tower and label color (default: #{:02X}{:02X}{:02X})".format(
+            *render.STATION_COLOR
+        ),
+    )
+    parser.add_argument(
         "-n",
         "--count",
         type=positive_int,

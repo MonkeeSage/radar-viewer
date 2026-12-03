@@ -403,3 +403,210 @@ def test_arrow_keys_reach_the_window(qapp, zoom_window):
     qapp.processEvents()
     assert zoom_window.station.target == 1 and zoom_window.map.center == center
     assert zoom_window.count_spin.value() == 2
+
+
+STATIONS = [
+    api.Station("kfws", "Dallas/Fort Worth", 32.5, -97.3, "FWD"),
+    api.Station("kinx", "Tulsa", 36.2, -95.6, "TSA"),
+    api.Station("kabx", "Albuquerque", 35.1, -106.8, "ABQ"),
+]
+
+
+@pytest.fixture
+def station_window(qapp, make_window, monkeypatch):
+    monkeypatch.setattr(api, "list_stations", lambda: STATIONS)
+    window = make_window(
+        "-s", "kfws", "-n", "1", "-d", "60", "--size", "200", "--no-legend",
+        "--show-stations", "--station-labels",
+    )
+    window.resize(900, 700)
+    window.show()
+    wait(qapp, lambda: loaded(window) and window.map.image is not None and window.map.stations)
+    window.map.grab()  # Paints, placing the towers.
+    return window
+
+
+def click(widget, pos, release=None):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(widget, left, none, pos.toPoint())
+    if release is not None:
+        QTest.mouseMove(widget, release.toPoint())
+    QTest.mouseRelease(widget, left, none, (release or pos).toPoint())
+
+
+def tower_box(window, station):
+    boxes = [box for box, s in window.map.station_hits if s == station]
+    # The tower comes first; then its label, above it.
+    assert len(boxes) == 2 and boxes[1].bottom() <= boxes[0].top() + 2
+    return boxes[0]
+
+
+def test_stations_in_view_get_towers(qapp, station_window):
+    view = station_window.map
+    # Not the station shown, and not one off the map.
+    assert {s for _, s in view.station_hits} == {"kinx"}
+    box = tower_box(station_window, "kinx")
+    rect, virtual = view.layout_view()
+    base = view._place(rect, virtual, 36.2, -95.6)
+    assert box.center().x() == pytest.approx(base.x(), abs=1)
+    assert box.bottom() == pytest.approx(base.y(), abs=4)
+    image = view.grab().toImage()
+    ratio = image.devicePixelRatio()
+    colors = [
+        image.pixelColor(round(x * ratio), round(y * ratio)).getRgb()[:3]
+        for x in range(int(box.left()), int(box.right()))
+        for y in range(int(box.top()), int(box.bottom()))
+    ]
+    assert any(b > r + 100 for r, g, b in colors)
+    # N hides them, and nothing is left to click.
+    station_window.stations_action.trigger()
+    view.grab()
+    assert view.station_hits == []
+    station_window.close()
+    assert json.loads(station_window.settings.value("state"))["show_stations"] is False
+
+
+def test_clicking_a_tower_opens_and_switches_station(qapp, station_window):
+    view = station_window.map
+    click(view, tower_box(station_window, "kinx").center())
+    assert station_window.station.workspace == "kinx"
+    assert [s.workspace for s in station_window.stations] == ["kfws", "kinx"]
+    # Now KFWS has a tower (its label, too, opens it), and KINX none.
+    wait(qapp, lambda: loaded(station_window) and view.image is not None)
+    view.grab()
+    assert {s for _, s in view.station_hits} == {"kfws"}
+    label = [box for box, s in view.station_hits if s == "kfws"][1]
+    click(view, label.center())
+    # Switched back, without opening it twice.
+    assert station_window.station.workspace == "kfws"
+    assert station_window.station_combo.count() == 2
+
+
+def test_towers_are_clickable_zoomed_in(qapp, station_window):
+    view = station_window.map
+    before = tower_box(station_window, "kinx")
+    view.zoom_by(4, before.center())
+    view.grab()
+    box = tower_box(station_window, "kinx")
+    # The tower stays its size, under the cursor it was zoomed on.
+    assert box.size() == before.size()
+    assert box.center().x() == pytest.approx(before.center().x(), abs=2)
+    # Panned off screen, it can't be clicked.
+    zoomed = view.center
+    view.pan(5, 0)
+    view.grab()
+    assert view.station_hits == []
+    view.center = zoomed
+    view.grab()
+    box = tower_box(station_window, "kinx")
+    # A drag starting on it pans instead of opening it.
+    center = view.center
+    click(view, box.center(), box.center() + QPointF(60, 0))
+    assert station_window.station.workspace == "kfws" and view.center != center
+    view.grab()
+    click(view, tower_box(station_window, "kinx").center())
+    assert station_window.station.workspace == "kinx"
+
+
+def test_stations_off_by_default_and_listed_when_turned_on(qapp, make_window, monkeypatch):
+    calls = []
+    monkeypatch.setattr(api, "list_stations", lambda: calls.append(1) or STATIONS)
+    window = make_window("-s", "kfws", "-n", "1")
+    assert not window.map.show_stations and not window.stations_action.isChecked()
+    qapp.processEvents()
+    assert calls == []
+    window.stations_action.trigger()
+    wait(qapp, lambda: window.map.stations == STATIONS)
+    window.stations_action.trigger()
+    window.stations_action.trigger()
+    qapp.processEvents()
+    assert calls == [1]
+
+
+def hover(widget, pos):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QMouseEvent
+
+    global_pos = QPointF(widget.mapToGlobal(pos.toPoint()))
+    event = QMouseEvent(
+        QMouseEvent.Type.MouseMove, pos, global_pos,
+        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(widget, event)
+
+
+def test_hovering_a_tower_shows_its_name_without_labels(qapp, make_window, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QToolTip
+
+    shown = []
+    monkeypatch.setattr(QToolTip, "showText", lambda *a: shown.append(a))
+    monkeypatch.setattr(api, "list_stations", lambda: STATIONS)
+    window = make_window("-s", "kfws", "-n", "1", "-d", "60", "--size", "200", "--no-legend", "--show-stations")
+    window.resize(900, 700)
+    window.show()
+    view = window.map
+    wait(qapp, lambda: loaded(window) and view.image is not None and view.stations)
+    view.grab()
+    # No labels: the tower alone can be clicked.
+    [(box, station)] = view.station_hits
+    assert station == "kinx"
+    hover(view, box.center())
+    assert view.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    # Anchored at the base of the tower, kept while over it.
+    [(pos, text, widget, rect)] = shown
+    assert text == "Tulsa" and widget is view and rect == box.toAlignedRect()
+    rect_, virtual = view.layout_view()
+    assert pos == view.mapToGlobal(view._place(rect_, virtual, 36.2, -95.6).toPoint())
+    hover(view, box.center() + QPointF(1, 0))
+    assert len(shown) == 1 and view._tip == "kinx"
+    # Off the tower, or zooming, hides it.
+    hover(view, box.topLeft() - QPointF(30, 30))
+    assert view._tip is None and view.cursor().shape() == Qt.CursorShape.ArrowCursor
+    hover(view, box.center())
+    view.zoom_by(1)
+    assert view._tip is None and len(shown) == 2
+
+
+def test_no_tooltip_with_station_labels(qapp, station_window, monkeypatch):
+    from PySide6.QtWidgets import QToolTip
+
+    shown = []
+    monkeypatch.setattr(QToolTip, "showText", lambda *a: shown.append(a))
+    hover(station_window.map, tower_box(station_window, "kinx").center())
+    assert shown == [] and station_window.map.station_tips == {}
+
+
+def test_clicking_a_tower_centers_on_its_station(qapp, station_window):
+    view = station_window.map
+
+    def middle_of_view(lat, lon):
+        rect, virtual = view.layout_view()
+        return view._place(rect, virtual, lat, lon) - rect.center()
+
+    view.zoom_by(4)
+    view.grab()
+    # Not open yet: centered once its map area is in.
+    click(view, tower_box(station_window, "kinx").center())
+    wait(qapp, lambda: loaded(station_window) and view.image is not None)
+    assert station_window._recenter is None
+    offset = middle_of_view(36.2, -95.6)
+    assert abs(offset.x()) < 1 and abs(offset.y()) < 1
+    # Already open: centered at once, as far as the edge of the map allows.
+    view.set_zoom(1.25)
+    view.grab()
+    click(view, tower_box(station_window, "kfws").center())
+    assert station_window.station.workspace == "kfws"
+    rect, virtual = view.layout_view()
+    x, y = gui_app.render.marker_position(BBOX, (1, 1), 32.5, -97.3)
+    half_x, half_y = rect.width() / virtual.width() / 2, rect.height() / virtual.height() / 2
+    assert x < half_x and y > 1 - half_y
+    assert view.center.x() == pytest.approx(half_x)
+    assert view.center.y() == pytest.approx(1 - half_y)
+    # Switching elsewhere before the map area is in drops it.
+    station_window._recenter = ("kinx", 36.2, -95.6)
+    station_window.open_stations(["kabx"])
+    assert station_window._recenter is None

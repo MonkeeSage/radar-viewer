@@ -48,6 +48,8 @@ _KEYS = {
     b"I": "info",
     b"t": "markers",
     b"T": "markers",
+    b"n": "stations",
+    b"N": "stations",
     b"k": "up",
     b"j": "down",
     b"q": "quit",

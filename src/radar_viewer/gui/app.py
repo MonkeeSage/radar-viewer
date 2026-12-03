@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTextBrowser,
     QToolBar,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -104,6 +105,7 @@ DEFAULTS: dict[str, Any] = {
     "theme": "dark",
     "legend": True,
     "show_markers": True,
+    "show_stations": False,
 }
 # Alert colors by significance: warnings, watches, advisories.
 SIG_COLORS = {"W": "#e04848", "A": "#d8a800", "Y": "#20a8b8"}
@@ -156,6 +158,14 @@ def to_qimage(image: Image.Image) -> QImage:
     data = rgb.tobytes()
     # copy() so the QImage owns its pixels once data is gone.
     return QImage(data, rgb.width, rgb.height, 3 * rgb.width, QImage.Format.Format_RGB888).copy()
+
+
+def to_qimage_rgba(image: Image.Image) -> QImage:
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+    data = rgba.tobytes()
+    return QImage(
+        data, rgba.width, rgba.height, 4 * rgba.width, QImage.Format.Format_RGBA8888
+    ).copy()
 
 
 @dataclass
@@ -228,12 +238,16 @@ class MapView(QWidget):
     """
 
     view_changed = Signal()
+    # A station's tower or label was clicked: its ID.
+    station_clicked = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
         self.setMinimumSize(240, 240)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        # For the pointing hand over a station.
+        self.setMouseTracking(True)
         self.image: Image.Image | None = None
         self.message = ""
         self.theme = "dark"
@@ -245,9 +259,29 @@ class MapView(QWidget):
         self.marker_opacity = render.MARKER_OPACITY
         self.marker_size = render.PIN_HEIGHT
         self.show_markers = True
+        # Every station in the list; those on the map, apart from the one
+        # shown (workspace), get a tower.
+        self.stations: list[api.Station] = []
+        self.workspace = ""
+        self.show_stations = False
+        self.station_labels = False
+        self.station_color: tuple[int, int, int] | None = None
+        self.station_opacity = render.STATION_OPACITY
+        self.station_size = render.TOWER_HEIGHT
+        # Where each tower and label was last drawn, in widget pixels, with
+        # its station ID, topmost last: what a click lands on.
+        self.station_hits: list[tuple[QRectF, str]] = []
+        # Without station labels: each station's name and the base of its
+        # tower as last drawn, for the tooltip on hover; and whose it shows.
+        self.station_tips: dict[str, tuple[str, QPointF]] = {}
+        self._tip: str | None = None
+        # Tower images by (height, color, device pixel ratio).
+        self._towers: dict[tuple, tuple[QImage, QPointF]] = {}
         self.zoom = 1.0
         self.center = QPointF(0.5, 0.5)
         self._drag: QPointF | None = None
+        # Where the left button went down, to tell a click from a drag.
+        self._press: QPointF | None = None
         # Scaled views by id(image): (image, scaled), so the id can't be
         # reused while it is here. Emptied whenever the view changes.
         self._scaled: dict[int, tuple[Image.Image, QImage]] = {}
@@ -334,7 +368,22 @@ class MapView(QWidget):
             (fy * virtual.height() - (anchor.y() - rect.y()) + rect.height() / 2) / virtual.height(),
         )
         self._clamp()
+        self.hide_tip()
         self.setCursor(Qt.CursorShape.OpenHandCursor if self.zoom > 1 else Qt.CursorShape.ArrowCursor)
+        self.update()
+        self.view_changed.emit()
+
+    def center_on(self, lat: float, lon: float) -> None:
+        """Move the view to put a point of the map in the middle, as near as
+        the zoom allows; nothing if it is off the map."""
+        if self.bbox is None:
+            return
+        pos = render.marker_position(self.bbox, (1, 1), lat, lon)
+        if pos is None:
+            return
+        self.center = QPointF(*pos)
+        self._clamp()
+        self.hide_tip()
         self.update()
         self.view_changed.emit()
 
@@ -356,6 +405,7 @@ class MapView(QWidget):
             self.center.y() + delta.y() / virtual.height(),
         )
         self._clamp()
+        self.hide_tip()
         self.update()
         self.view_changed.emit()
 
@@ -365,10 +415,53 @@ class MapView(QWidget):
             self.zoom_by(steps, event.position())
         event.accept()
 
+    def _hit_at(self, pos: QPointF) -> tuple[QRectF, str] | None:
+        """Where the topmost station drawn at pos is drawn, and its ID, if any."""
+        for box, station in reversed(self.station_hits):
+            if box.contains(pos):
+                return box, station
+        return None
+
+    def station_at(self, pos: QPointF) -> str | None:
+        """The ID of the station whose tower or label is drawn at pos, if any."""
+        hit = self._hit_at(pos)
+        return hit[1] if hit else None
+
+    def _hover(self, pos: QPointF) -> None:
+        """Point at a station under the mouse, with its name in a tooltip
+        below its tower if labels are off."""
+        hit = self._hit_at(pos)
+        if hit is None:
+            self.hide_tip()
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self.zoom > 1 else Qt.CursorShape.ArrowCursor)
+            return
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        box, station = hit
+        tip = self.station_tips.get(station)
+        if tip is None:
+            self.hide_tip()
+        elif station != self._tip:
+            name, base = tip
+            # Qt hides it once the mouse leaves the tower.
+            QToolTip.showText(self.mapToGlobal(base.toPoint()), name, self, box.toAlignedRect())
+            self._tip = station
+
+    def hide_tip(self) -> None:
+        if self._tip is not None:
+            self._tip = None
+            QToolTip.hideText()
+
+    def leaveEvent(self, event) -> None:
+        self.hide_tip()
+        super().leaveEvent(event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.zoom > 1:
-            self._drag = event.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = event.position()
+            self.hide_tip()
+            if self.zoom > 1:
+                self._drag = event.position()
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -377,11 +470,25 @@ class MapView(QWidget):
             # Drag the frame: the view moves the other way.
             self._move(self._drag - event.position(), view[1])
             self._drag = event.position()
+        elif self._press is None:
+            self._hover(event.position())
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._drag is not None:
-            self._drag = None
+        press, self._press = self._press, None
+        self._drag = None
+        station = None
+        if event.button() == Qt.MouseButton.LeftButton and press is not None:
+            # Barely moved: a click, not a drag. Hits are from the last paint,
+            # which a drag this short may have moved by a pixel or two.
+            moved = (event.position() - press).manhattanLength()
+            station = self.station_at(press) if moved < QApplication.startDragDistance() else None
+            if station is not None:
+                self.station_clicked.emit(station)
+        if station is None:
+            self._hover(event.position())
+        else:
+            # The hits are the old station's until the next paint: no tooltip.
             self.setCursor(Qt.CursorShape.OpenHandCursor if self.zoom > 1 else Qt.CursorShape.ArrowCursor)
         super().mouseReleaseEvent(event)
 
@@ -434,11 +541,19 @@ class MapView(QWidget):
                     ),
                     self.legend,
                 )
+            p.save()
+            p.setClipRect(rect)
+            hits = []
+            self.station_tips = {}
+            if self.show_stations and self.stations and self.bbox is not None:
+                hits = self._draw_stations(p, rect, virtual)
             if self.show_markers and self.markers and self.bbox is not None:
-                p.save()
-                p.setClipRect(rect)
                 self._draw_markers(p, rect, virtual)
-                p.restore()
+            p.restore()
+            self.station_hits = hits
+        else:
+            self.station_hits = []
+            self.station_tips = {}
         if self.message:
             p.setPen(QColor(*render.contrast(render.THEMES[self.theme])))
             p.drawText(
@@ -447,25 +562,27 @@ class MapView(QWidget):
                 self.message,
             )
 
-    def _draw_markers(self, p: QPainter, rect: QRectF, virtual: QSizeF) -> None:
+    def _place(self, rect: QRectF, virtual: QSizeF, lat: float, lon: float) -> QPointF | None:
+        """Where a point of the map is drawn in the widget, or None if off the map."""
         assert self.bbox is not None
+        pos = render.marker_position(self.bbox, (virtual.width(), virtual.height()), lat, lon)
+        if pos is None:
+            return None
+        origin = rect.topLeft() - self._origin(rect, virtual)
+        return QPointF(origin.x() + pos[0], origin.y() + pos[1])
+
+    def _draw_markers(self, p: QPainter, rect: QRectF, virtual: QSizeF) -> None:
         if self.marker_color:
             fill, edge = self.marker_color, render.contrast(self.marker_color)
         else:
             fill, edge = render.PIN_COLORS[self.theme]
         fill_color, edge_color = QColor(*fill), QColor(*edge)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        font = QFont(p.font())
-        font.setPixelSize(render.LABEL_SIZE)
-        font.setBold(True)
-        origin = rect.topLeft() - self._origin(rect, virtual)
         placed = []
         for marker in self.markers:
-            pos = render.marker_position(
-                self.bbox, (virtual.width(), virtual.height()), marker.lat, marker.lon
-            )
+            pos = self._place(rect, virtual, marker.lat, marker.lon)
             if pos is not None:
-                placed.append((origin.x() + pos[0], origin.y() + pos[1], marker.label))
+                placed.append((pos.x(), pos.y(), marker.label))
         p.setOpacity(self.marker_opacity)
         p.setPen(Qt.PenStyle.NoPen)
         for x, y, _ in placed:
@@ -474,17 +591,95 @@ class MapView(QWidget):
             p.fillPath(inside, fill_color)
         # Labels stay opaque so they are readable.
         p.setOpacity(1.0)
+        self._draw_labels(p, rect, placed, self.marker_size, fill_color, edge_color)
+
+    def _draw_labels(
+        self,
+        p: QPainter,
+        rect: QRectF,
+        placed: list[tuple[float, float, str]],
+        above: float,
+        fill: QColor,
+        edge: QColor,
+    ) -> list[QRectF | None]:
+        """Each label centered above its x, y by above pixels, kept in rect.
+
+        Returns where each was drawn (None for no label).
+        """
+        font = QFont(p.font())
+        font.setPixelSize(render.LABEL_SIZE)
+        font.setBold(True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        boxes: list[QRectF | None] = []
         for x, y, label in placed:
             if not label:
+                boxes.append(None)
                 continue
             path = QPainterPath()
             path.addText(0, 0, font, label)
             box = path.boundingRect()
             lx = min(max(x - box.width() / 2, rect.left()), max(rect.right() - box.width(), rect.left()))
-            ly = max(y - self.marker_size - 2 - box.height(), rect.top())
+            ly = max(y - above - 2 - box.height(), rect.top())
             path.translate(lx - box.left(), ly - box.top())
-            p.strokePath(path, QPen(edge_color, 3))
-            p.fillPath(path, fill_color)
+            p.strokePath(path, QPen(edge, 3))
+            p.fillPath(path, fill)
+            boxes.append(path.boundingRect().adjusted(-1.5, -1.5, 1.5, 1.5))
+        return boxes
+
+    def _tower(self, fill: tuple[int, int, int], edge: tuple[int, int, int]) -> tuple[QImage, QPointF]:
+        """The tower image at the screen's resolution, and its base in logical pixels."""
+        ratio = self.devicePixelRatioF()
+        key = (self.station_size, fill, ratio)
+        if key not in self._towers:
+            sprite, (ax, ay) = render.tower_sprite(max(round(self.station_size * ratio), 1), fill, edge)
+            image = to_qimage_rgba(sprite)
+            image.setDevicePixelRatio(ratio)
+            self._towers[key] = (image, QPointF(ax / ratio, ay / ratio))
+        return self._towers[key]
+
+    def _draw_stations(self, p: QPainter, rect: QRectF, virtual: QSizeF) -> list[tuple[QRectF, str]]:
+        """Draw a tower at each station in view; return where, for clicks."""
+        assert self.bbox is not None
+        fill = self.station_color or render.STATION_COLOR
+        edge = render.contrast(fill)
+        tower, anchor = self._tower(fill, edge)
+        size = tower.deviceIndependentSize()
+        ratio = self.devicePixelRatioF()
+        placed = []
+        for station in info.stations_within(self.stations, self.bbox, self.workspace):
+            assert station.lat is not None and station.lon is not None
+            pos = self._place(rect, virtual, station.lat, station.lon)
+            if pos is None:
+                continue
+            # On whole device pixels, so the tower stays sharp.
+            left = round((pos.x() - anchor.x()) * ratio) / ratio
+            top = round((pos.y() - anchor.y()) * ratio) / ratio
+            box = QRectF(QPointF(left, top), size)
+            if box.intersects(rect):
+                name = info.station_label(station)
+                if self.station_labels:
+                    placed.append((box, pos, name, station.id))
+                else:
+                    placed.append((box, pos, "", station.id))
+                    self.station_tips[station.id] = (name, pos)
+        p.setOpacity(self.station_opacity)
+        for box, *_ in placed:
+            p.drawImage(box.topLeft(), tower)
+        p.setOpacity(1.0)
+        labels = self._draw_labels(
+            p,
+            rect,
+            [(pos.x(), pos.y(), label) for _, pos, label, _ in placed],
+            anchor.y(),
+            QColor(*fill),
+            QColor(*edge),
+        )
+        hits = []
+        for (box, _, _, station), label_box in zip(placed, labels):
+            hits.append((box.intersected(rect), station))
+            if label_box is not None:
+                hits.append((label_box.intersected(rect), station))
+        return hits
 
 
 class AlertPanel(QWidget):
@@ -721,6 +916,7 @@ class MainWindow(QMainWindow):
             "theme": args.theme,
             "legend": None if args.no_legend is None else not args.no_legend,
             "overlays": args.overlay,
+            "show_stations": args.show_stations,
         }
         state.update({k: v for k, v in given.items() if v is not None})
         self.count = int(state["count"])
@@ -741,6 +937,9 @@ class MainWindow(QMainWindow):
         self.message_time: datetime | None = None
         self.message_token = object()
         self.picker: StationPicker | None = None
+        # A station clicked on the map, and its location: the view centers on
+        # it once its map area is known, unless another station is shown first.
+        self._recenter: tuple[str, float, float] | None = None
 
         self.map = MapView()
         self.map.theme = self.theme
@@ -750,6 +949,15 @@ class MainWindow(QMainWindow):
         self.map.marker_opacity = args.marker_opacity / 100
         self.map.marker_size = args.marker_size
         self.map.show_markers = bool(state["show_markers"])
+        self.map.show_stations = bool(state["show_stations"])
+        self.map.station_labels = args.station_labels
+        self.map.station_color = args.station_color
+        self.map.station_opacity = args.station_opacity / 100
+        self.map.station_size = args.station_size
+        self.map.station_clicked.connect(self.open_clicked_station)
+        self._station_list_loading = False
+        if self.map.show_stations:
+            self._load_station_list()
         # Zoom and pan show in the status bar.
         self.map.view_changed.connect(self.tick)
         self.panel = AlertPanel()
@@ -876,8 +1084,13 @@ class MainWindow(QMainWindow):
             "Mar&kers", self.set_markers, "T", True, self.map.show_markers
         )
         self.markers_action.setEnabled(bool(self.markers))
+        self.stations_action = self._action(
+            "Statio&ns", self.set_stations, "N", True, self.map.show_stations
+        )
+        self.stations_action.setToolTip("Show the other radar stations; click one to open it (N)")
         view.addAction(self.legend_action)
         view.addAction(self.markers_action)
+        view.addAction(self.stations_action)
         view.addSeparator()
         self.zoom_in_action = self._action("Zoom &in", lambda: self.map.zoom_by(1), "=")
         self.zoom_in_action.setShortcuts([QKeySequence("="), QKeySequence("+")])
@@ -941,6 +1154,7 @@ class MainWindow(QMainWindow):
             self.overlay_actions["hazards"],
             self.overlay_actions["warnings"],
             self.markers_action,
+            self.stations_action,
         ):
             bar.addAction(action)
         self.overlay_actions["hazards"].setIconText("Hazards")
@@ -1085,6 +1299,7 @@ class MainWindow(QMainWindow):
         loader.start()
         self.map.bbox = loader.layer.bbox
         self.map.legend = station.legend
+        self._apply_recenter()
         self.tick()
 
     def switch_station(self, index: int) -> None:
@@ -1093,12 +1308,34 @@ class MainWindow(QMainWindow):
         self.index = index
         self.station_combo.setCurrentIndex(index)
         station = self.stations[index]
+        self.map.workspace = station.workspace
         self.map.show_frame(None)
         self.map.bbox = station.layer.bbox if station.layer else None
         self.map.legend = station.legend
         self._update_products()
+        self._apply_recenter()
         self._activate(station)
         self.tick()
+
+    def open_clicked_station(self, workspace: str) -> None:
+        """Open a station clicked on the map (unless open already), switch to
+        it and center the view on it."""
+        station = next((s for s in self.map.stations if s.id == workspace), None)
+        self._recenter = None
+        if station is not None and station.lat is not None and station.lon is not None:
+            self._recenter = (workspace, station.lat, station.lon)
+        self.open_stations([workspace], workspace)
+
+    def _apply_recenter(self) -> None:
+        """Center on the clicked station, once its map area is known."""
+        if self._recenter is None:
+            return
+        workspace, lat, lon = self._recenter
+        if self.station is None or self.station.workspace != workspace:
+            self._recenter = None  # Another station is shown instead.
+        elif self.map.bbox is not None:
+            self._recenter = None
+            self.map.center_on(lat, lon)
 
     def next_station(self) -> None:
         if len(self.stations) > 1:
@@ -1184,6 +1421,31 @@ class MainWindow(QMainWindow):
     def set_markers(self, on: bool) -> None:
         self.map.show_markers = on
         self.map.update()
+
+    def set_stations(self, on: bool) -> None:
+        self.map.show_stations = on
+        self.map.hide_tip()
+        if on:
+            self._load_station_list()
+        self.map.update()
+
+    def _load_station_list(self) -> None:
+        """Fetch the station list for the towers, unless it is in or on its way."""
+        if self.map.stations or self._station_list_loading:
+            return
+        self._station_list_loading = True
+
+        def done(stations: list[api.Station]) -> None:
+            self._station_list_loading = False
+            self.map.stations = stations
+            self.map.update()
+
+        def failed(error: Exception) -> None:
+            # Toggling the stations again tries again.
+            self._station_list_loading = False
+            self.notice(f"can't show stations: {error}")
+
+        self.bridge.background(api.list_stations, done, failed)
 
     def notice(self, text: str) -> None:
         print(f"{PROG}: {text}", file=sys.stderr)
@@ -1458,6 +1720,7 @@ class MainWindow(QMainWindow):
             "theme": self.theme,
             "legend": self.map.legend_visible,
             "show_markers": self.map.show_markers,
+            "show_stations": self.map.show_stations,
         }
 
     def save(self) -> None:
@@ -1481,8 +1744,8 @@ def build_parser() -> argparse.ArgumentParser:
         "regions in a window.",
         epilog=overlays_epilog()
         + ". The stations open, products, overlays, captures, delay, looping, "
-        "theme, legend and window layout are remembered between runs; options "
-        "given here override them.",
+        "theme, legend, marker and station toggles and window layout are "
+        "remembered between runs; options given here override them.",
     )
     parser.add_argument(
         "-s",

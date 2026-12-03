@@ -51,15 +51,16 @@ def make_show(monkeypatch):
     monkeypatch.setattr(api, "fetch_frame", lambda layer, ts, w, h, bg, overlays=(), snapshots=None: ts.encode())
     monkeypatch.setattr(cli.render, "load_legend", lambda data: None)
     monkeypatch.setattr(
-        cli.render, "compose", lambda png, legend, theme, markers=None: png + (markers or b"")
+        cli.render, "compose", lambda png, legend, theme, layers=(): png + b"".join(layers)
     )
     monkeypatch.setattr(cli.render, "marker_layer", lambda *a: b"+pins")
+    monkeypatch.setattr(cli.render, "station_layer", lambda *a: b"+towers")
     monkeypatch.setattr(cli.sixel, "encode", lambda image: image)
     monkeypatch.setattr(api, "overlay_times", lambda: {})
     monkeypatch.setattr(api, "fetch_alerts", lambda overlays, bbox, ts, snapshots: ALERTS)
     monkeypatch.setattr(api, "fetch_alert_text", lambda alert: TEXTS[alert.url])
 
-    def make(keys, delay, loop=False, overlays=(), markers=None, station_count=1):
+    def make(keys, delay, loop=False, overlays=(), markers=None, station_count=1, stations=None):
         layer = api.Layer("kabx", "sr_bref", "", "", (0, 0, 1, 1), tuple(TIMES))
         show = cli.Slideshow(
             None,
@@ -73,6 +74,7 @@ def make_show(monkeypatch):
             overlays=overlays,
             markers=markers,
             station_count=station_count,
+            stations=stations,
         )
         show.term = FakeTerm(keys, show)
         shown = []
@@ -131,9 +133,7 @@ def test_rendered_frames_are_cached(make_show, monkeypatch, tmp_path):
     second.run()
     assert len(fetched) == 3
     assert second.frames == first.frames
-    assert second.plain == first.plain
-    # Different markers: the frames without them are still cached, but the
-    # marked ones are drawn again.
+    # Different markers: the frames are drawn again.
     third, _ = make_show([None] * 15, delay=0.001, markers=[(3, 4, "Work")])
     third.run()
     assert len(fetched) == 6
@@ -236,22 +236,51 @@ def test_l_stops_looping(make_show):
     assert "l: loop" in show._status_text(2, 2, False)
 
 
-def test_t_toggles_markers(make_show):
+def test_t_toggles_markers(make_show, monkeypatch):
     keys = [None, "space", "markers", "right", "markers"]
+    fetched = []
+
+    def fetch(layer, ts, w, h, bg, overlays=(), snapshots=None):
+        fetched.append(ts)
+        return ts.encode()
+
+    monkeypatch.setattr(api, "fetch_frame", fetch)
     show, shown = make_show(keys, delay=100, markers=[(5, 5, "Home")])
     show.run()
     assert shown == [0, 0, 1, 1]
     images = [s for s in show.term.screens if isinstance(s, bytes) and b"2026" in s]
     assert [b"+pins" in s for s in images] == [True, False, False, True]
     assert "t: hide markers" in show._status_text(1, 1, False)
+    # Drawn again from the maps fetched the first time.
+    assert len(fetched) == 3
 
 
 def test_t_ignored_without_markers(make_show):
     show, shown = make_show([None, "space", "markers"], delay=100)
     show.run()
     assert shown == [0]
-    assert show.plain == [None] * 3
+    assert list(show._frames) == [((), False, False)]
     assert "t:" not in show._status_text(0, 0, False)
+
+
+def test_n_toggles_stations_independently_of_markers(make_show):
+    keys = [None, "space", "stations", None, "markers", None, "stations", None]
+    show, _ = make_show(keys, delay=100, markers=[(5, 5, "Home")], stations=[(2, 2, "")])
+    show.run()
+    images = [s for s in show.term.screens if isinstance(s, bytes) and b"2026" in s]
+    # Towers go under the pins.
+    layers = [s.split(b".000Z")[1].split(b"\r\n")[0] for s in images]
+    assert layers == [b"+towers+pins", b"+pins", b"", b"+towers"]
+    assert "n: show stations  " not in show._status_text(0, 0, False)
+    assert "t: show markers  n: hide stations" in show._status_text(0, 0, False)
+
+
+def test_n_ignored_without_stations(make_show):
+    show, shown = make_show([None, "space", "stations"], delay=100, markers=[(5, 5, "")])
+    show.run()
+    assert shown == [0]
+    assert show.show_stations and list(show._frames) == [((), True, False)]
+    assert "n:" not in show._status_text(0, 0, False)
 
 
 def test_s_switches_station_and_resumes(make_show):
@@ -279,12 +308,16 @@ def test_cycle_stations_wraps_and_carries_toggles():
         def __init__(self, name, results):
             self.name, self.results = name, results
             self.loop = self.show_markers = False
+            self.show_stations = True
             self.overlays = ("counties",)
             self._position = (1, 1, False)
 
         def run(self):
-            order.append((self.name, self.loop, self.show_markers, self.overlays))
+            order.append(
+                (self.name, self.loop, self.show_markers, self.show_stations, self.overlays)
+            )
             self.loop = self.show_markers = True
+            self.show_stations = False
             self.overlays = ("counties", "warnings")
             return self.results.pop(0)
 
@@ -292,14 +325,18 @@ def test_cycle_stations_wraps_and_carries_toggles():
             assert current == 1
             self.overlays += (name,)
 
+        def set_decorations(self, markers, stations, current):
+            assert current == 1
+            self.show_markers, self.show_stations = markers, stations
+
     order = []
     a, b = Show("a", ["station", "quit"]), Show("b", ["station"])
     cli.cycle_stations([a, b])
     shown = ("counties", "warnings")
     assert order == [
-        ("a", False, False, ("counties",)),
-        ("b", True, True, shown),
-        ("a", True, True, shown),
+        ("a", False, False, True, ("counties",)),
+        ("b", True, True, False, shown),
+        ("a", True, True, False, shown),
     ]
 
 

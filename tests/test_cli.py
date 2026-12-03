@@ -94,6 +94,31 @@ def test_markers_outside_map_are_skipped(capsys):
     assert "outside the KFWS map area" in capsys.readouterr().err
 
 
+def test_place_stations_skips_current_and_labels_by_name():
+    stations = [
+        api.Station("kfws", "Dallas/Fort Worth", 0.5, 0.5, "FWD"),
+        api.Station("kgrk", "Fort Hood", 0.25, 0.75, "FWD"),
+        api.Station("kabx", "Albuquerque", 5, 5, "ABQ"),
+    ]
+    placed = cli.place_stations(stations, (0, 0, 1, 1), (100, 100), "kfws", labels=True)
+    assert [label for *_, label in placed] == ["Fort Hood"]
+    assert placed[0][0] == pytest.approx(75)
+    placed = cli.place_stations(stations, (0, 0, 1, 1), (100, 100), "kabx", labels=False)
+    assert [label for *_, label in placed] == ["", ""]
+
+
+def test_station_options():
+    args = cli.build_parser().parse_args(["-s", "kabx"])
+    assert not args.show_stations and not args.station_labels
+    assert (args.station_opacity, args.station_size, args.station_color) == (60, 16, None)
+    args = cli.build_parser().parse_args(
+        ["-s", "kabx", "--show-stations", "--station-labels", "--station-opacity", "80",
+         "--station-size", "24", "--station-color", "#00f"]
+    )
+    assert args.show_stations and args.station_labels
+    assert (args.station_opacity, args.station_size, args.station_color) == (80, 24, (0, 0, 255))
+
+
 def test_parse_color():
     assert options.parse_color("#FF8800") == (255, 136, 0)
     assert options.parse_color("ff8800") == (255, 136, 0)

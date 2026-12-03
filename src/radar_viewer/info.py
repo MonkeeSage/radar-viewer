@@ -25,6 +25,26 @@ def lookup_station(workspace: str) -> api.Station | None:
     return next((s for s in api.list_stations() if s.id == workspace), None)
 
 
+def stations_within(
+    stations: list[api.Station], bbox: tuple[float, float, float, float], exclude: str = ""
+) -> list[api.Station]:
+    """The stations located inside bbox, apart from the one whose ID is exclude."""
+    return [
+        s
+        for s in stations
+        if s.id != exclude
+        and s.lat is not None
+        and s.lon is not None
+        and bbox[0] <= s.lon <= bbox[2]
+        and bbox[1] <= s.lat <= bbox[3]
+    ]
+
+
+def station_label(station: api.Station) -> str:
+    """A station's name for its map label, or its ID if it has none."""
+    return station.name or station.id.upper()
+
+
 def kind(workspace: str) -> str:
     if workspace in api.REGIONS:
         return "MRMS regional mosaic"

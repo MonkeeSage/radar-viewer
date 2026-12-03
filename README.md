@@ -62,6 +62,7 @@ radar-sixel -s KFWS -s KGRK -s KDYX              # press s to switch stations
 radar-sixel -r conus -p cref_qcd -o hazards      # regional mosaic
 radar-sixel -s KFWS --marker 32.7555,-97.3308,"Fort Worth" --marker 32.78,-96.8
 radar-sixel -s KFWS --marker 32.7555,-97.3308,Home --marker-color "#f80" --marker-opacity 60 --marker-size 32
+radar-sixel -s KFWS --show-stations --station-labels
 radar-sixel -r conus -p cref_qcd -n 5 --products # what would be shown
 ```
 
@@ -88,6 +89,7 @@ the last frame until you quit (or loops with `--loop` or the `l` key).
 | h, w        | show / hide the `hazards` / `warnings` overlays |
 | l           | turn looping on / off                       |
 | t           | show / hide the `--marker` pins and labels  |
+| n           | show / hide the `--show-stations` towers and labels |
 | s           | switch to the next `-s` station (with several) |
 | q, esc      | quit                                        |
 
@@ -114,6 +116,13 @@ Options:
 - `--marker-color HEX` – pin and label color, `#RRGGBB` or `#RGB` (`#`
   optional; default white on the dark theme, black on light). The outline is
   black or white, whichever contrasts more
+- `--show-stations` – draws a small blue radio tower at 60% opacity at every
+  other radar station (NEXRAD and TDWR) on the map, under any markers
+- `--station-labels` – writes each station's name above its tower (its ID
+  if the station list has no name for it)
+- `--station-opacity PERCENT`, `--station-size PX`, `--station-color HEX` –
+  as for markers: tower opacity (default 60; labels are always opaque),
+  height (default 16) and color (default `#1E90FF`)
 - `-n, --count` – number of captures (default 10)
 - `-d, --delay` – seconds between frames (default 1.5)
 - `--loop` – loop instead of stopping on the last frame
@@ -174,8 +183,14 @@ window, without the sixel conversion. It takes the same options apart from
 - Frames are fetched to fit in half the screen's width and height (in
   device pixels, so a HiDPI screen gets sharper frames), or at `--size`
   pixels on their longest side, and scaled to fit the window. The legend
-  and `--marker` pins are drawn at screen size, so they stay readable
-  however the frame is scaled.
+  and `--marker` pins and station towers are drawn at screen size, so they
+  stay readable however the frame is scaled.
+- Click a station's tower (or its label) to open that station, adding it to
+  the station box if it isn't there yet, and switch to it. This works zoomed
+  in, too, and keeps the zoom, with the view centered on the new station (as
+  near as the edges of its map allow). Without `--station-labels`, hovering over a tower shows the
+  station's name in a tooltip below it. `n` (View > Stations, or the
+  toolbar) shows and hides the towers.
 - `--size native` fetches frames at the server's full resolution: 7406
   pixels square for a NEXRAD station, 7000×3500 for the CONUS mosaic. That
   is about 85 times the pixels of an 800-pixel frame, and it shows. Each
@@ -190,7 +205,8 @@ window, without the sixel conversion. It takes the same options apart from
   the toolbar switches between open stations (or press `s`), Ctrl+W closes
   one, and F5 fetches its capture list again.
 - The toolbar has the product, playback, a frame slider, the number of
-  captures, the delay and the loop, hazards, warnings and markers toggles;
+  captures, the delay and the loop, hazards, warnings, markers and stations
+  toggles;
   View has every overlay, the theme and the legend.
 - The alerts in view are listed beside the map; `m`, the button below them
   or double-clicking one opens the full messages.
@@ -206,14 +222,15 @@ window, without the sixel conversion. It takes the same options apart from
   frame (with Lanczos) rather than fetching a sharper one, so use a larger
   `--size` for crisper close-ups.
 - The keys are those of `radar-sixel`: space, left/right, `m`, `i`, `h`,
-  `w`, `l`, `t` and `s`. Zoomed in, the arrow keys pan instead; Ctrl+left
+  `w`, `l`, `t`, `n` and `s`. Zoomed in, the arrow keys pan instead; Ctrl+left
   and Ctrl+right, Previous, Next and the slider still step through frames.
 
 The open stations, products, overlays, captures, delay, looping, theme,
-legend and marker visibility, and the window layout are remembered between
-runs (in `~/.config/radar-viewer/radar-gui.conf`); options given on the
-command line override them. Markers and their style, `--size` and the cache
-options apply only to the run they're given for.
+legend, marker and station visibility, and the window layout are remembered
+between runs (in `~/.config/radar-viewer/radar-gui.conf`); options given on
+the command line override them. Markers and their style, the station style
+and labels, `--size` and the cache options apply only to the run they're
+given for.
 
 ### Applications menu
 

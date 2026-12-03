@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -25,6 +26,10 @@ PIN_HEIGHT = 22
 PIN_SCALE = 4
 MARKER_OPACITY = 0.3
 LABEL_SIZE = 13
+# --show-stations towers: default color, height in pixels and opacity.
+STATION_COLOR = (0x1E, 0x90, 0xFF)
+TOWER_HEIGHT = 16
+STATION_OPACITY = 0.6
 
 
 def bgcolor(theme: str) -> str:
@@ -124,35 +129,138 @@ def marker_layer(
     for x, y, _ in markers:
         _draw_pin(draw, x, y, pin_height, fill + (255,), edge + (255,))
     pins = pins.resize(size, Image.Resampling.LANCZOS)
-    pins.putalpha(pins.getchannel("A").point(lambda a: round(a * opacity)))
+    _fade(pins, opacity)
 
     layer = Image.new("RGBA", size)
     layer.alpha_composite(pins)
+    _draw_labels(layer, markers, pin_height, fill, edge)
+    return layer
+
+
+def _fade(image: Image.Image, opacity: float) -> None:
+    image.putalpha(image.getchannel("A").point(lambda a: round(a * opacity)))
+
+
+def _draw_labels(
+    layer: Image.Image,
+    placed: list[tuple[float, float, str]],
+    above: float,
+    fill: tuple[int, int, int],
+    edge: tuple[int, int, int],
+) -> None:
+    """Each label centered above its (x, y) by above pixels, kept on the layer."""
     draw = ImageDraw.Draw(layer)
     font = ImageFont.load_default(LABEL_SIZE)
-    for x, y, label in markers:
+    for x, y, label in placed:
         if not label:
             continue
         left, top, right, bottom = draw.textbbox((0, 0), label, font=font, stroke_width=2)
         width, height = right - left, bottom - top
-        lx = min(max(x - width / 2, 0), max(size[0] - width, 0)) - left
-        ly = max(y - pin_height - 2 - height, 0) - top
+        lx = min(max(x - width / 2, 0), max(layer.width - width, 0)) - left
+        ly = max(y - above - 2 - height, 0) - top
         draw.text((lx, ly), label, font=font, fill=fill, stroke_width=2, stroke_fill=edge)
-    return layer
+
+
+def tower_sprite(
+    height: int, fill: tuple[int, int, int], edge: tuple[int, int, int]
+) -> tuple[Image.Image, tuple[float, float]]:
+    """An opaque radio tower height pixels tall, and the point of its base.
+
+    A lattice mast with a beacon on top sending out waves (which rise a
+    little past the height), filled with fill and outlined with edge. The
+    image is cropped to what is drawn, so the base's y is also how far the
+    tower reaches above it.
+    """
+    s = height * PIN_SCALE
+    line = max(s / 13, PIN_SCALE)
+    outline = max(s / 22, PIN_SCALE * 0.75)
+    pad = outline + line
+    width = s * 0.8
+    # Room above for the waves, which rise past the beacon.
+    image = Image.new("RGBA", (math.ceil(width + 2 * pad), math.ceil(s * 1.15 + 2 * pad)))
+    draw = ImageDraw.Draw(image)
+    cx, base = image.width / 2, image.height - pad
+    beacon_r = s * 0.09
+    beacon_y = base - s + beacon_r + outline
+    apex = beacon_y + beacon_r * 1.6
+    leg = s * 0.26
+
+    def x_at(y: float, side: int) -> float:
+        """The x of the left (-1) or right (1) leg at y."""
+        return cx + side * leg * (y - apex) / (base - apex)
+
+    bars = [base - (base - apex) * f for f in (0.33, 0.62)]
+    lines = [[(x_at(base, -1), base), (cx, apex), (x_at(base, 1), base)]]
+    lines += [[(x_at(y, -1), y), (x_at(y, 1), y)] for y in bars]
+    # Braces between the bars, zigzagging up the mast.
+    lines.append([(x_at(base, -1), base), (x_at(bars[0], 1), bars[0]), (x_at(bars[1], -1), bars[1])])
+    waves = [s * 0.2, s * 0.34]
+    for color, extra in ((edge, outline * 2), (fill, 0)):
+        w = round(line + extra)
+        for points in lines:
+            draw.line(points, fill=color + (255,), width=w, joint="curve")
+            for px, py in (points[0], points[-1]):
+                r = w / 2
+                draw.ellipse([px - r, py - r, px + r, py + r], fill=color + (255,))
+        for radius in waves:
+            # An arc's width grows inward from its box: center it on radius.
+            r = radius + w / 2
+            box = [cx - r, beacon_y - r, cx + r, beacon_y + r]
+            draw.arc(box, -35, 35, fill=color + (255,), width=w)
+            draw.arc(box, 145, 215, fill=color + (255,), width=w)
+        r = beacon_r + extra / 2
+        draw.ellipse([cx - r, beacon_y - r, cx + r, beacon_y + r], fill=color + (255,))
+    sprite = image.resize(
+        (max(round(image.width / PIN_SCALE), 1), max(round(image.height / PIN_SCALE), 1)),
+        Image.Resampling.LANCZOS,
+    )
+    box = sprite.getchannel("A").getbbox() or (0, 0, sprite.width, sprite.height)
+    return sprite.crop(box), (cx / PIN_SCALE - box[0], base / PIN_SCALE - box[1])
+
+
+def station_layer(
+    size: tuple[int, int],
+    stations: list[tuple[float, float, str]],
+    color: tuple[int, int, int] | None = None,
+    opacity: float = STATION_OPACITY,
+    height: int = TOWER_HEIGHT,
+) -> Image.Image:
+    """Transparent map-sized layer with a tower at each (x, y) and its label.
+
+    Like marker_layer: towers are drawn at the given opacity, labels opaque.
+    """
+    fill = color or STATION_COLOR
+    edge = contrast(fill)
+    sprite, (ax, ay) = tower_sprite(height, fill, edge)
+    towers = Image.new("RGBA", size)
+    for x, y, _ in stations:
+        left, top = round(x - ax), round(y - ay)
+        # Clip to the layer: alpha_composite takes no negative positions.
+        x0, y0 = max(-left, 0), max(-top, 0)
+        x1, y1 = min(sprite.width, size[0] - left), min(sprite.height, size[1] - top)
+        if x1 > x0 and y1 > y0:
+            towers.alpha_composite(sprite, (left + x0, top + y0), (x0, y0, x1, y1))
+    _fade(towers, opacity)
+    _draw_labels(towers, stations, ay, fill, edge)
+    return towers
 
 
 def compose(
     map_png: bytes,
     legend: Image.Image | None,
     theme: str,
-    markers: Image.Image | None = None,
+    layers: Sequence[Image.Image] = (),
 ) -> Image.Image:
-    """Stack the map (with any marker layer) and the legend centered below it."""
+    """Stack the map (with any marker or station layers, bottom first) and
+    the legend centered below it."""
     radar = Image.open(io.BytesIO(map_png)).convert("RGB")
-    if markers is not None:
-        if markers.size != radar.size:
-            markers = markers.resize(radar.size, Image.Resampling.LANCZOS)
-        radar = Image.alpha_composite(radar.convert("RGBA"), markers).convert("RGB")
+    if layers:
+        radar = radar.convert("RGBA")
+        for layer in layers:
+            if layer.size != radar.size:
+                layer = layer.resize(radar.size, Image.Resampling.LANCZOS)
+            radar.alpha_composite(layer)
+        radar = radar.convert("RGB")
     if legend is None:
         return radar
 

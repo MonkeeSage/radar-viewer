@@ -31,7 +31,7 @@ def test_markers_are_composited_faintly():
     buf = io.BytesIO()
     Image.new("RGB", (120, 80), render.THEMES["dark"]).save(buf, "PNG")
     layer = render.marker_layer((120, 80), [(60, 70, "Home")], "dark")
-    out = render.compose(buf.getvalue(), None, "dark", layer)
+    out = render.compose(buf.getvalue(), None, "dark", [layer])
     assert out.size == (120, 80)
     # The white pin's center blends to ~30% over the background.
     r = out.getpixel((60, 70 - render.PIN_HEIGHT + render.PIN_RADIUS - 4))[0]
@@ -47,9 +47,9 @@ def test_marker_color_and_opacity():
     Image.new("RGB", (120, 80), render.THEMES["dark"]).save(buf, "PNG")
     center = (60, 70 - render.PIN_HEIGHT + render.PIN_RADIUS - 4)
     layer = render.marker_layer((120, 80), [(60, 70, "")], "dark", (255, 0, 0), 1.0)
-    assert render.compose(buf.getvalue(), None, "dark", layer).getpixel(center) == (255, 0, 0)
+    assert render.compose(buf.getvalue(), None, "dark", [layer]).getpixel(center) == (255, 0, 0)
     layer = render.marker_layer((120, 80), [(60, 70, "")], "dark", (255, 0, 0), 0.0)
-    out = render.compose(buf.getvalue(), None, "dark", layer)
+    out = render.compose(buf.getvalue(), None, "dark", [layer])
     assert out.getpixel(center) == render.THEMES["dark"]
     assert render.contrast((255, 255, 0)) == (0, 0, 0)
     assert render.contrast((0, 0, 128)) == (255, 255, 255)
@@ -68,3 +68,33 @@ def test_marker_size():
         top, bottom = pin_rows(height)
         assert bottom == pytest.approx(100, abs=1)
         assert bottom - top == pytest.approx(height, abs=2)
+
+
+def test_tower_sprite_stands_on_its_base():
+    for height in (12, 16, 40):
+        sprite, (ax, ay) = render.tower_sprite(height, (0, 0, 255), (255, 255, 255))
+        alpha = sprite.getchannel("A").point(lambda a: 255 if a > 128 else 0)
+        left, top, right, bottom = alpha.getbbox()
+        assert ax == pytest.approx((left + right) / 2, abs=1)
+        # Only the outline reaches below the base.
+        assert 0 <= bottom - ay <= max(2.5, height / 10)
+        # The waves rise a little past the stated height.
+        assert height <= bottom - top <= height * 1.3
+
+
+def test_station_layer():
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 100), render.THEMES["dark"]).save(buf, "PNG")
+    layer = render.station_layer((160, 100), [(80, 90, "Albuquerque"), (-50, 10, "")], opacity=1.0)
+    out = render.compose(buf.getvalue(), None, "dark", [layer])
+
+    def blue(box):
+        return sum(c for c, (r, g, b) in out.crop(box).getcolors(4096) if b > r + 100)
+
+    # The tower is blue, standing on (80, 90); the off-map one is dropped.
+    assert blue((70, 90 - render.TOWER_HEIGHT, 90, 91)) > 20
+    assert out.crop((0, 0, 10, 100)).getextrema() == tuple((c, c) for c in render.THEMES["dark"])
+    # The label sits above it.
+    assert blue((0, 0, 160, 90 - render.TOWER_HEIGHT - 2)) > 20
+    faint = render.station_layer((160, 100), [(80, 90, "")], opacity=0.5)
+    assert faint.getchannel("A").getextrema()[1] == pytest.approx(128, abs=2)

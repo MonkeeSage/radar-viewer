@@ -123,6 +123,10 @@ class Slideshow(FrameLoader):
         station_index: int = 0,
         station_count: int = 1,
         layers: dict[str, api.Layer] | None = None,
+        stations: list[tuple[float, float, str]] | None = None,
+        station_color: tuple[int, int, int] | None = None,
+        station_opacity: float = render.STATION_OPACITY,
+        station_size: int = render.TOWER_HEIGHT,
     ) -> None:
         super().__init__(
             layer,
@@ -135,6 +139,10 @@ class Slideshow(FrameLoader):
             marker_color,
             marker_opacity,
             marker_size,
+            stations=stations,
+            station_color=station_color,
+            station_opacity=station_opacity,
+            station_size=station_size,
         )
         self.term = term
         self.delay = delay
@@ -148,15 +156,15 @@ class Slideshow(FrameLoader):
         # the first time the i key is pressed.
         self.station_info: api.Station | str | None = None
         self.native: int | str | None = None
-        self.show_markers = True
         # Full alert text by URL, shared between frames.
         self.texts: dict[str, api.AlertText | Exception] = {}
         self.messages: Messages | None = None
         self._status = ""
         # Side panel lines on screen.
         self._panel: list[str] = []
-        # The timed overlays of the frame on screen.
-        self._shown_timed: tuple[str, ...] | None = None
+        # The frame set on screen (see FrameLoader._select), redrawn from the
+        # new one after a toggle.
+        self._shown_set: list | None = None
         # (current, target, playing), kept so switching back to this station
         # resumes where it left off.
         self._position: tuple[int | None, int, bool] = (None, 0, True)
@@ -165,19 +173,20 @@ class Slideshow(FrameLoader):
         return sixel.encode(image)
 
     def _show(self, index: int) -> None:
-        hidden = self.markers and not self.show_markers
-        frame = (self.plain if hidden else self.frames)[index]
+        frame = self.frames[index]
         if isinstance(frame, Exception):
             body = f"Could not load capture {index + 1}: {frame}\r\n".encode()
+        elif frame is None:
+            # Still being drawn after a toggle; the run loop shows it once done.
+            body = b""
         else:
-            assert frame is not None
             body = frame + b"\r\n"
         # Clear, draw, then save the cursor so the status lines can be redrawn
         # below the image without touching it.
         self.term.write(f"{CSI}H{CSI}2J".encode() + body + f"{ESC}7".encode())
         self._status = ""
         self._panel = []
-        self._shown_timed = self.timed
+        self._shown_set = self.frames if frame is not None else None
 
     def _draw_status(self, text: str) -> None:
         if text != self._status:
@@ -218,6 +227,8 @@ class Slideshow(FrameLoader):
             help_text += f"{key}: {'hide' if name in self.overlays else 'show'} {name}  "
         if self.markers:
             help_text += f"t: {'hide' if self.show_markers else 'show'} markers  "
+        if self.stations:
+            help_text += f"n: {'hide' if self.show_stations else 'show'} stations  "
         if self.station_count > 1:
             help_text += f"s: next station ({self.station_index + 1}/{self.station_count})  "
         lines.append((help_text + "q/esc: quit")[:cols])
@@ -442,7 +453,7 @@ class Slideshow(FrameLoader):
             self.term.write(f"{CSI}H{CSI}2J{ESC}7")
             self._status = ""
             self._panel = []
-            self._shown_timed = None
+            self._shown_set = None
         else:
             self._show(current)
         next_due = time.monotonic() + self.delay
@@ -474,11 +485,11 @@ class Slideshow(FrameLoader):
                 else:
                     playing = False
 
-            # After an h or w toggle, redraw once the current frame is loaded.
+            # After a toggle, redraw once the current frame is loaded.
             if (
                 current is not None
                 and target == current
-                and self._shown_timed != self.timed
+                and self._shown_set is not self.frames
                 and self.frames[current] is not None
             ):
                 self._show(current)
@@ -509,10 +520,10 @@ class Slideshow(FrameLoader):
                 self.loop = not self.loop
             elif key in ("hazards", "warnings"):
                 self._toggle_overlay(key, current)
-            elif key == "markers" and self.markers and current is not None:
-                self.show_markers = not self.show_markers
-                if self.frames[current] is not None:
-                    self._show(current)
+            elif key == "markers" and self.markers:
+                self.set_decorations(not self.show_markers, self.show_stations, current)
+            elif key == "stations" and self.stations:
+                self.set_decorations(self.show_markers, not self.show_stations, current)
             elif key == "space":
                 if playing:
                     playing = False
@@ -540,7 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=overlays_epilog()
         + ". keys: space play/pause, left/right step, m read alert messages "
         "(with hazards/warnings), i station info, h/w show/hide hazards/warnings, l loop on/off, "
-        "t show/hide markers, s next station "
+        "t show/hide markers, n show/hide stations (with --show-stations), s next station "
         "(with several -s), q or esc quit",
     )
     source = parser.add_mutually_exclusive_group()
@@ -652,6 +663,23 @@ def print_products(
             print(f"  {name:<{width}}{o.layer:<20} {timing:<29} {o.description}")
 
 
+def place_stations(
+    stations: list[api.Station],
+    bbox: tuple[float, float, float, float],
+    size: tuple[int, int],
+    exclude: str,
+    labels: bool,
+) -> list[tuple[float, float, str]]:
+    """Pixel positions of the stations on the map apart from exclude, and their labels."""
+    placed = []
+    for station in info.stations_within(stations, bbox, exclude):
+        assert station.lat is not None and station.lon is not None
+        pos = render.marker_position(bbox, size, station.lat, station.lon)
+        if pos is not None:
+            placed.append((*pos, info.station_label(station) if labels else ""))
+    return placed
+
+
 def fit_size(term: Terminal, layer: api.Layer, size: int, legend: bool) -> tuple[int, int]:
     """Map size from --size, shrunk if the terminal reports a smaller window."""
     term_size = term.size()
@@ -681,8 +709,11 @@ def cycle_stations(shows: list[Slideshow]) -> None:
     i = 0
     while shows[i].run() == "station":
         nxt = shows[(i + 1) % len(shows)]
-        # The l, t, h and w toggles carry over to the next station.
-        nxt.loop, nxt.show_markers = shows[i].loop, shows[i].show_markers
+        # The l, t, n, h and w toggles carry over to the next station.
+        nxt.loop = shows[i].loop
+        decorations = (shows[i].show_markers, shows[i].show_stations)
+        if decorations != (nxt.show_markers, nxt.show_stations):
+            nxt.set_decorations(*decorations, nxt._position[0])
         for name in ("hazards", "warnings"):
             if (name in shows[i].overlays) != (name in nxt.overlays):
                 nxt._toggle_overlay(name, nxt._position[0])
@@ -741,6 +772,13 @@ def main(argv: list[str] | None = None) -> int:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.error("the slideshow needs an interactive terminal")
 
+        stations: list[api.Station] = []
+        if args.show_stations:
+            try:
+                stations = api.list_stations()
+            except api.ApiError as e:
+                print(f"{PROG}: can't show stations: {e}", file=sys.stderr)
+
         with Terminal() as term:
             if not args.force and term.supports_sixel() is False:
                 raise api.ApiError(
@@ -774,6 +812,12 @@ def main(argv: list[str] | None = None) -> int:
                         station_index=i,
                         station_count=len(shown),
                         layers=layers,
+                        stations=place_stations(
+                            stations, layer.bbox, size, layer.workspace, args.station_labels
+                        ),
+                        station_color=args.station_color,
+                        station_opacity=args.station_opacity / 100,
+                        station_size=args.station_size,
                     )
                 )
             term.enter_alt_screen()

@@ -70,3 +70,16 @@ def test_text_lines_align_and_wrap():
     assert all(len(line) <= 40 for line in wrapped)
     # Continuation lines start under the value, after "  Forecast office: ".
     assert wrapped[3].startswith(" " * 19) and not wrapped[3].startswith(" " * 20)
+
+
+def test_stations_within():
+    stations = [
+        api.Station("kfws", "Dallas/Fort Worth", 32.5, -97.3, "FWD"),
+        api.Station("kgrk", "", 30.7, -97.4, "FWD"),
+        api.Station("kabx", "Albuquerque", 35.1, -106.8, "ABQ"),
+        api.Station("tdfw", "", None, None, ""),
+    ]
+    bbox = (-100.0, 30.0, -90.0, 40.0)
+    assert [s.id for s in info.stations_within(stations, bbox)] == ["kfws", "kgrk"]
+    assert [s.id for s in info.stations_within(stations, bbox, "kfws")] == ["kgrk"]
+    assert [info.station_label(s) for s in stations[:2]] == ["Dallas/Fort Worth", "KGRK"]
