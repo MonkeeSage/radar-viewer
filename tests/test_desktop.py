@@ -1,10 +1,16 @@
 import configparser
+import io
+import json
 import os
+import plistlib
 import re
+import struct
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 import pytest
+from PIL import Image
 
 from radar_viewer.gui import desktop
 
@@ -31,8 +37,43 @@ def read_entry(path):
 @pytest.fixture
 def data_home(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    monkeypatch.setattr(desktop, "is_macos", lambda: False)
     monkeypatch.setattr(desktop, "program", lambda: ["/opt/radar gui/radar-gui"])
     return tmp_path / "share"
+
+
+# Prints the arguments it's run with, as JSON.
+ECHO = [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"]
+
+
+@pytest.fixture
+def applications(monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop, "is_macos", lambda: True)
+    monkeypatch.setattr(desktop, "applications_dir", lambda: tmp_path / "Applications")
+    monkeypatch.setattr(desktop, "program", lambda: ECHO)
+    return tmp_path / "Applications"
+
+
+def render_png(size):
+    out = io.BytesIO()
+    Image.new("RGBA", (size, size), (0, 128, 0, 255)).save(out, "PNG")
+    return out.getvalue()
+
+
+def icns_entries(data):
+    """{type: PNG bytes} from an .icns file."""
+    assert data[:4] == b"icns"
+    assert struct.unpack(">I", data[4:8])[0] == len(data)
+    entries, pos = {}, 8
+    while pos < len(data):
+        kind, length = (
+            data[pos : pos + 4],
+            struct.unpack(">I", data[pos + 4 : pos + 8])[0],
+        )
+        entries[kind] = data[pos + 8 : pos + length]
+        pos += length
+    assert pos == len(data)
+    return entries
 
 
 @pytest.mark.parametrize(
@@ -117,3 +158,48 @@ def test_entry_template_is_valid():
         [validate, str(path)], capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_install_bundle(applications):
+    args = ["-s", "KFWS", "--marker", "32.7,-97.3,Home \"Base\" $HOME 'q' 100%"]
+    (bundle,) = desktop.install(args, render_png)
+    assert bundle == applications / "Radar Viewer.app"
+
+    info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == "radar-gui"
+    assert info["CFBundleName"] == "Radar Viewer"
+    assert info["CFBundlePackageType"] == "APPL"
+    assert info["CFBundleShortVersionString"] == desktop.__version__
+    icon = bundle / "Contents" / "Resources" / info["CFBundleIconFile"]
+
+    entries = icns_entries(icon.read_bytes())
+    assert set(entries) == {kind for kind, _ in desktop.ICNS_TYPES}
+    for kind, size in desktop.ICNS_TYPES:
+        assert Image.open(io.BytesIO(entries[kind])).size == (size, size)
+    with Image.open(icon) as image:
+        assert image.format == "ICNS"
+
+    executable = bundle / "Contents" / "MacOS" / info["CFBundleExecutable"]
+    assert os.access(executable, os.X_OK)
+    result = subprocess.run(
+        [str(executable), "from launch"], capture_output=True, text=True, check=True
+    )
+    assert json.loads(result.stdout) == [*args, "from launch"]
+
+
+def test_reinstall_bundle_replaces_args(applications):
+    desktop.install(["-s", "KFWS"], render_png)
+    (bundle,) = desktop.install(["-r", "conus"], render_png)
+    result = subprocess.run(
+        [str(bundle / "Contents" / "MacOS" / "radar-gui")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == ["-r", "conus"]
+
+
+def test_bundle_needs_renderer(applications):
+    with pytest.raises(ValueError):
+        desktop.install([])
+    assert not applications.exists()

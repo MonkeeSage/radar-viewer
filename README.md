@@ -247,6 +247,13 @@ menu entry starts with. The entry runs this `radar-gui` by its full path, so
 it works without `radar-gui` on the menu's `PATH`. Run it again to change the
 options. To remove it, delete those two files.
 
+On macOS it writes a small app bundle, `~/Applications/Radar Viewer.app`,
+instead, so Radar Viewer shows up in Launchpad, Spotlight and Finder and can be
+kept in the Dock. Its launcher is a shell script that runs this `radar-gui`
+with your options, and its icon is drawn from the same SVG. Run it again to
+change the options; to remove it, delete the app. Since the script hands off
+to Python, the running app's menu bar may say Python rather than Radar Viewer.
+
 ## Cache
 
 To go easy on the weather service, fetched imagery and alerts are cached on

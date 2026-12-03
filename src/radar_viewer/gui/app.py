@@ -17,7 +17,10 @@ from typing import Any
 
 from PIL import Image
 from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
     QEvent,
+    QIODevice,
     QObject,
     QPointF,
     QRectF,
@@ -44,6 +47,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QWheelEvent,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -1777,15 +1781,39 @@ def build_parser() -> argparse.ArgumentParser:
         "station; slow, and memory hungry). Default: to fit in half the "
         "screen's width and height. Frames are scaled to fit the window",
     )
+    if desktop.is_macos():
+        install_help = "add a Radar Viewer app to ~/Applications"
+    else:
+        install_help = (
+            "add radar-gui to your applications menu, with a desktop entry and "
+            "icon under $XDG_DATA_HOME (default ~/.local/share)"
+        )
     parser.add_argument(
         desktop.FLAG,
         action="store_true",
-        help="add radar-gui to your applications menu, with a desktop entry and "
-        "icon under $XDG_DATA_HOME (default ~/.local/share), and exit. The "
-        "other options given here become the ones it starts with",
+        help=f"{install_help}, and exit. The other options given here become "
+        "the ones it starts with",
     )
     add_version(parser)
     return parser
+
+
+def render_icon(size: int) -> bytes:
+    """The icon as a size x size PNG, inset to the margin macOS icons have."""
+    renderer = QSvgRenderer(QByteArray(desktop.icon_resource().read_bytes()))
+    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    # Apple's icon grid: an 824 point body on a 1024 point canvas.
+    inset = size * (1024 - 824) / 2 / 1024
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(inset, inset, size - 2 * inset, size - 2 * inset))
+    painter.end()
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    return data.data()
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -1794,9 +1822,10 @@ def run(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.install_desktop:
         try:
-            paths = desktop.install(desktop.without_flag(argv))
+            paths = desktop.install(desktop.without_flag(argv), render_icon)
         except OSError as e:
-            print(f"{PROG}: can't install the desktop entry: {e}", file=sys.stderr)
+            what = "app" if desktop.is_macos() else "desktop entry"
+            print(f"{PROG}: can't install the {what}: {e}", file=sys.stderr)
             return 1
         for path in paths:
             print(f"installed {path}")

@@ -610,3 +610,13 @@ def test_clicking_a_tower_centers_on_its_station(qapp, station_window):
     station_window._recenter = ("kinx", 36.2, -95.6)
     station_window.open_stations(["kabx"])
     assert station_window._recenter is None
+
+
+def test_render_icon():
+    image = Image.open(io.BytesIO(gui_app.render_icon(64)))
+    assert image.size == (64, 64)
+    image = image.convert("RGBA")
+    # Inset to Apple's margin: clear at the corners and edges, drawn inside.
+    assert image.getpixel((0, 0))[3] == 0
+    assert image.getpixel((32, 3))[3] == 0
+    assert image.getpixel((32, 10))[3] > 0
