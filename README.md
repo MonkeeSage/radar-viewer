@@ -1,8 +1,8 @@
 # radar-viewer
 
 Show the latest NOAA NEXRAD/TDWR radar captures for a station, or MRMS
-regional mosaics, as a slideshow. `radar-sixel` plays it as sixel images in
-your terminal.
+regional mosaics, as a slideshow: `radar-sixel` plays it as sixel images in
+your terminal, and `radar-gui` in a window.
 
 Imagery comes from the NWS/NCEP
 [opengeo GeoServer](https://opengeo.ncep.noaa.gov/geoserver/www/index.html)
@@ -16,13 +16,36 @@ programs live in `radar_viewer`.
 ## Install
 
 ```sh
-pipx install .
+pipx install .          # radar-sixel only
+pipx install '.[gui]'   # radar-sixel and radar-gui (pulls in PySide6)
 # or
-pip install .
+pip install '.[gui]'
 ```
 
-Requires Python 3.10+ and a terminal with sixel support (e.g. foot, WezTerm,
-xterm with `-ti vt340`, mlterm, Konsole, or tmux 3.4+ built with sixel).
+Requires Python 3.10+. `radar-sixel` needs a terminal with sixel support
+(e.g. foot, WezTerm, xterm with `-ti vt340`, mlterm, Konsole, or tmux 3.4+
+built with sixel); `radar-gui` needs PySide6 6.6+.
+
+### KDE Plasma: use the system PySide6
+
+The PySide6 wheels from PyPI bundle their own copy of Qt, which can't load
+Plasma's platform theme, so `radar-gui` would ignore your Breeze style,
+colors and fonts. To get them, install PySide6 (and the other dependencies)
+from your distribution, then install radar-viewer against the system
+packages without letting pip fetch its own copies:
+
+```sh
+sudo pacman -S pyside6 python-numpy python-pillow                     # Arch
+sudo dnf install python3-pyside6 python3-numpy python3-pillow         # Fedora
+sudo apt install python3-pyside6.qtwidgets python3-numpy python3-pil  # Debian/Ubuntu
+
+pipx install --system-site-packages --pip-args=--no-deps .
+# or, in a virtualenv
+python -m venv --system-site-packages .venv && .venv/bin/pip install --no-deps .
+```
+
+Leave off `[gui]` here: it would install the PyPI PySide6 over the system
+one. `radar-gui` is installed either way, and finds the system PySide6.
 
 ## Usage
 
@@ -134,11 +157,70 @@ the full messages (headline, areas, description and instructions) from
 scroll with the arrow keys, PgUp/PgDn, Home/End or j/k, and press `m` or esc
 to return to the map.
 
+## radar-gui
+
+```sh
+radar-gui                          # the stations open last time, or a picker
+radar-gui -s KFWS -s KGRK -o warnings
+radar-gui -r conus -p cref_qcd --size 1600
+radar-gui -s KFWS -n 3 --size native  # full resolution: slow, see below
+```
+
+`radar-gui` shows the same frames, alerts and messages as `radar-sixel` in a
+window, without the sixel conversion. It takes the same options apart from
+`--list`, `--products` and `--force`, and `-r` can be repeated and mixed with
+`-s`.
+
+- Frames are fetched to fit in half the screen's width and height (in
+  device pixels, so a HiDPI screen gets sharper frames), or at `--size`
+  pixels on their longest side, and scaled to fit the window. The legend
+  and `--marker` pins are drawn at screen size, so they stay readable
+  however the frame is scaled.
+- `--size native` fetches frames at the server's full resolution: 7406
+  pixels square for a NEXRAD station, 7000×3500 for the CONUS mosaic. That
+  is about 85 times the pixels of an 800-pixel frame, and it shows. Each
+  frame takes 15–30 seconds for the server to draw (longer with overlays)
+  and 2–4 MB to download, so a 10-frame loop takes several minutes to load.
+  Each frame then takes up to about 200 MB of memory, so 10 frames need
+  about 2 GB. The downloads count against `--cache-size` too: at the
+  default 250 MB, the cache holds only a few loops. Use it with a small
+  `-n`, for a close look at a few captures.
+- File > Open stations (Ctrl+O) opens a picker with fuzzy search by ID, name
+  or forecast office; select several to open them all. The station box in
+  the toolbar switches between open stations (or press `s`), Ctrl+W closes
+  one, and F5 fetches its capture list again.
+- The toolbar has the product, playback, a frame slider, the number of
+  captures, the delay and the loop, hazards, warnings and markers toggles;
+  View has every overlay, the theme and the legend.
+- The alerts in view are listed beside the map; `m`, the button below them
+  or double-clicking one opens the full messages.
+- `i` (View > Station info, or `-i` at startup) shows the station
+  information, as `radar-sixel -i` does, plus the frame on screen; it
+  follows the station and frame as they change. `m` and `i` share a window:
+  each switches it to its view, or closes it if already showing.
+- Zoom in on the map with the mouse wheel, centered on the cursor, or with
+  `=` (or `+`) and `-`; `0` resets. At most 16×, and no further out than
+  fitted to the window. Zoomed in, the map fills the window as a viewport:
+  pan with the arrow keys or by dragging. The zoom holds across frames and
+  stations, but each run starts at 1×. For now zooming scales the fetched
+  frame (with Lanczos) rather than fetching a sharper one, so use a larger
+  `--size` for crisper close-ups.
+- The keys are those of `radar-sixel`: space, left/right, `m`, `i`, `h`,
+  `w`, `l`, `t` and `s`. Zoomed in, the arrow keys pan instead; Ctrl+left
+  and Ctrl+right, Previous, Next and the slider still step through frames.
+
+The open stations, products, overlays, captures, delay, looping, theme,
+legend and marker visibility, and the window layout are remembered between
+runs (in `~/.config/radar-viewer/radar-gui.conf`); options given on the
+command line override them. Markers and their style, `--size` and the cache
+options apply only to the run they're given for.
+
 ## Cache
 
 To go easy on the weather service, fetched imagery and alerts are cached on
 disk, along with the frames as drawn for the terminal, so replaying a loop or
-starting again later only fetches the captures that are new since.
+starting again later only fetches the captures that are new since. Both
+programs share the cache, so whatever one fetched the other reuses.
 
 A capture never changes once published, so frames are identified by their
 capture time and kept until evicted; the same goes for each `hazards` and

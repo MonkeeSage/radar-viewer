@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "radar-viewer"
 dynamic = ["version"]
-description = "View NOAA NEXRAD/TDWR radar loops as sixel images in the terminal"
+description = "View NOAA NEXRAD/TDWR radar loops as sixel images in the terminal or in a window"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "MonkeeSage", email = "monkeesage@gmail.com" }]
-keywords = ["radar", "nexrad", "noaa", "weather", "sixel", "terminal"]
+keywords = ["radar", "nexrad", "noaa", "weather", "sixel", "terminal", "qt"]
 classifiers = [
     "Environment :: Console",
     "Operating System :: POSIX",
@@ -22,10 +22,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = ["PySide6>=6.6"]
 test = ["pytest>=8"]
 
 [project.scripts]
 radar-sixel = "radar_viewer.cli:main"
+radar-gui = "radar_viewer.gui:main"
 
 [tool.hatch.version]
 path = "src/radar_viewer/__init__.py"
