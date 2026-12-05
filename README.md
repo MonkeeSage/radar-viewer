@@ -121,8 +121,8 @@ Options:
   black or white, whichever contrasts more
 - `--show-stations` – draws a small blue radio tower at 60% opacity at every
   other radar station (NEXRAD and TDWR) on the map, under any markers
-- `--station-labels` – writes each station's name above its tower (its ID
-  if the station list has no name for it)
+- `--station-labels` – writes each station's ID and name above its tower,
+  like `KINX - Tulsa` (just its ID if the station list has no name for it)
 - `--station-opacity PERCENT`, `--station-size PX`, `--station-color HEX` –
   as for markers: tower opacity (default 60; labels are always opaque),
   height (default 16) and color (default `#1E90FF`)
@@ -213,7 +213,7 @@ window, without the sixel conversion. It takes the same options apart from
   the station box if it isn't there yet, and switch to it. This works zoomed
   in, too, and keeps the zoom, with the view centered on the new station (as
   near as the edges of its map allow). Without `--station-labels`, hovering over a tower shows the
-  station's name in a tooltip below it. `n` (View > Stations, or the
+  station's ID and name in a tooltip below it. `n` (View > Stations, or the
   toolbar) shows and hides the towers.
 - `--size native` fetches frames at the server's full resolution: 7406
   pixels square for a NEXRAD station, 7000×3500 for the CONUS mosaic. That

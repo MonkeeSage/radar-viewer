@@ -82,4 +82,4 @@ def test_stations_within():
     bbox = (-100.0, 30.0, -90.0, 40.0)
     assert [s.id for s in info.stations_within(stations, bbox)] == ["kfws", "kgrk"]
     assert [s.id for s in info.stations_within(stations, bbox, "kfws")] == ["kgrk"]
-    assert [info.station_label(s) for s in stations[:2]] == ["Dallas/Fort Worth", "KGRK"]
+    assert [info.station_label(s) for s in stations[:2]] == ["KFWS - Dallas/Fort Worth", "KGRK"]

@@ -444,7 +444,7 @@ class MapView(QWidget):
         return hit[1] if hit else None
 
     def _hover(self, pos: QPointF) -> None:
-        """Point at a station under the mouse, with its name in a tooltip
+        """Point at a station under the mouse, with its ID and name in a tooltip
         below its tower if labels are off."""
         hit = self._hit_at(pos)
         if hit is None:

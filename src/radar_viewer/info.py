@@ -41,8 +41,10 @@ def stations_within(
 
 
 def station_label(station: api.Station) -> str:
-    """A station's name for its map label, or its ID if it has none."""
-    return station.name or station.id.upper()
+    """A station's ID and name for its map label, or just its ID if it has no name."""
+    if station.name:
+        return f"{station.id.upper()} - {station.name}"
+    return station.id.upper()
 
 
 def kind(workspace: str) -> str:

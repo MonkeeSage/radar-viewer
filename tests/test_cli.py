@@ -94,14 +94,14 @@ def test_markers_outside_map_are_skipped(capsys):
     assert "outside the KFWS map area" in capsys.readouterr().err
 
 
-def test_place_stations_skips_current_and_labels_by_name():
+def test_place_stations_skips_current_and_labels_by_id_and_name():
     stations = [
         api.Station("kfws", "Dallas/Fort Worth", 0.5, 0.5, "FWD"),
         api.Station("kgrk", "Fort Hood", 0.25, 0.75, "FWD"),
         api.Station("kabx", "Albuquerque", 5, 5, "ABQ"),
     ]
     placed = cli.place_stations(stations, (0, 0, 1, 1), (100, 100), "kfws", labels=True)
-    assert [label for *_, label in placed] == ["Fort Hood"]
+    assert [label for *_, label in placed] == ["KGRK - Fort Hood"]
     assert placed[0][0] == pytest.approx(75)
     placed = cli.place_stations(stations, (0, 0, 1, 1), (100, 100), "kabx", labels=False)
     assert [label for *_, label in placed] == ["", ""]

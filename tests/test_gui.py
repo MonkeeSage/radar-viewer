@@ -558,7 +558,7 @@ def test_hovering_a_tower_shows_its_name_without_labels(qapp, make_window, monke
     assert view.cursor().shape() == Qt.CursorShape.PointingHandCursor
     # Anchored at the base of the tower, kept while over it.
     [(pos, text, widget, rect)] = shown
-    assert text == "Tulsa" and widget is view and rect == box.toAlignedRect()
+    assert text == "KINX - Tulsa" and widget is view and rect == box.toAlignedRect()
     rect_, virtual = view.layout_view()
     assert pos == view.mapToGlobal(view._place(rect_, virtual, 36.2, -95.6).toPoint())
     hover(view, box.center() + QPointF(1, 0))
