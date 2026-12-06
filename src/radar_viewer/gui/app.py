@@ -1542,6 +1542,9 @@ class MainWindow(QMainWindow):
 
     def set_loop(self, on: bool) -> None:
         self.loop = on
+        # Turning looping on means wanting to watch it loop: start playing.
+        if on and self.station is not None and not self.station.playing:
+            self.toggle_play()
 
     def set_legend(self, on: bool) -> None:
         self.map.legend_visible = on

@@ -206,6 +206,20 @@ def test_stepping_and_stations(qapp, make_window, server):
     assert window.station.workspace == "kfws" and window.station.current == 2
 
 
+def test_turning_loop_on_plays(qapp, make_window, server):
+    window = make_window("-s", "kfws", "-n", "3", "-d", "0.1")
+    wait(qapp, lambda: loaded(window) and not window.station.playing)
+    assert window.station.current == 2
+    window.loop_action.setChecked(True)
+    assert window.station.playing
+    # Wraps around from the end instead of stopping.
+    wait(qapp, lambda: window.station.current == 0)
+    assert window.station.playing
+    # Turning it off leaves playback alone.
+    window.loop_action.setChecked(False)
+    assert window.station.playing
+
+
 def test_settings_are_remembered_and_flags_override(qapp, make_window, server):
     window = make_window("-s", "kfws", "-s", "kabx", "-o", "counties", "--theme", "light")
     window.switch_station(1)
